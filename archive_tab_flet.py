@@ -1,7 +1,11 @@
 import flet as ft  # type: ignore
 import itertools
+import logging
+import sqlite3
 from database import LottomatDatabase, Record, SOURCE_GENERATOR, SOURCE_CUSTOM, SOURCE_STATISTICAL
 from datetime import datetime
+from pathlib import Path
+from draw_results import parse_draw_numbers, parse_eurojackpot_file, parse_lotto_file
 from statistical_generator import StatisticalGenerator
 from typing import Any
 
@@ -17,6 +21,7 @@ class ArchiveTabFlet:
         SOURCE_STATISTICAL: ("#D1FAE5", "#10332a", "#0d9488", "Generator ze statystyk"),
     }
     MATCH_HIGHLIGHT_COLOR = "#F59E0B"
+    SUCCESS_COLOR = "#15803d"
 
     def __init__(self, page: ft.Page, database: LottomatDatabase):
         self.page = page
@@ -35,7 +40,7 @@ class ArchiveTabFlet:
                     ft.Container(ft.Text(value="Wynik extra",     size=11, weight=ft.FontWeight.BOLD, color="#6b7280"), expand=1),
                     ft.Container(ft.Text(value="Trafność",        size=11, weight=ft.FontWeight.BOLD, color="#6b7280"), expand=2),
                     ft.Container(ft.Text(value="Wygrana",         size=11, weight=ft.FontWeight.BOLD, color="#6b7280"), expand=1),
-                    ft.Container(ft.Text(value="Data",            size=11, weight=ft.FontWeight.BOLD, color="#6b7280"), width=125),
+                    ft.Container(ft.Text(value="Kupon / losowanie", size=11, weight=ft.FontWeight.BOLD, color="#6b7280"), width=125),
                     ft.Container(ft.Text(value="Akcje",           size=11, weight=ft.FontWeight.BOLD, color="#6b7280"), width=140),
                 ],
                 spacing=8,
@@ -51,29 +56,24 @@ class ArchiveTabFlet:
         self.stats_text = ft.Text(value="Rekordów w archiwum: 0", size=13)
         self.stats_column = ft.Column([], spacing=6, scroll=ft.ScrollMode.AUTO, expand=True)
     
+    LOTTO_TIERS = {
+        6: ("szóstka", "#15803d"), 5: ("piątka", "#1d4ed8"),
+        4: ("czwórka", "#7c3aed"), 3: ("trójka", "#92400e"),
+    }
+    EURO_TIERS = {
+        (5, 2): ("I (5+2)", "#7f1d1d"), (5, 1): ("II (5+1)", "#991b1b"),
+        (5, 0): ("III (5+0)", "#15803d"), (4, 2): ("IV (4+2)", "#1d4ed8"),
+        (4, 1): ("V (4+1)", "#1e40af"), (3, 2): ("VI (3+2)", "#7c3aed"),
+        (4, 0): ("VII (4+0)", "#5b21b6"), (2, 2): ("VIII (2+2)", "#92400e"),
+        (3, 1): ("IX (3+1)", "#b45309"), (3, 0): ("X (3+0)", "#a16207"),
+        (1, 2): ("XI (1+2)", "#374151"), (2, 1): ("XII (2+1)", "#4b5563"),
+    }
+
     def _lotto_prize_tier(self, matched: int) -> tuple[str, str]:
-        """Zwraca (nazwa stopnia, kolor) dla Lotto. Pusty string = brak wygranej."""
-        tiers = {6: ("szóstka", "#15803d"), 5: ("piątka", "#1d4ed8"),
-                 4: ("czwórka", "#7c3aed"), 3: ("trójka", "#92400e")}
-        return tiers.get(matched, ("", ""))
+        return self.LOTTO_TIERS.get(matched, ("", ""))
 
     def _eurojackpot_prize_tier(self, matched_main: int, matched_extra: int) -> tuple[str, str]:
-        """Zwraca (nazwa stopnia, kolor) dla Eurojackpot. Pusty string = brak wygranej."""
-        tiers: dict[tuple[int, int], tuple[str, str]] = {
-            (5, 2): ("I (5+2)",  "#7f1d1d"),
-            (5, 1): ("II (5+1)", "#991b1b"),
-            (5, 0): ("III (5+0)","#15803d"),
-            (4, 2): ("IV (4+2)", "#1d4ed8"),
-            (4, 1): ("V (4+1)",  "#1e40af"),
-            (3, 2): ("VI (3+2)", "#7c3aed"),
-            (4, 0): ("VII (4+0)","#5b21b6"),
-            (2, 2): ("VIII (2+2)","#92400e"),
-            (3, 1): ("IX (3+1)", "#b45309"),
-            (3, 0): ("X (3+0)",  "#a16207"),
-            (1, 2): ("XI (1+2)", "#374151"),
-            (2, 1): ("XII (2+1)","#4b5563"),
-        }
-        return tiers.get((matched_main, matched_extra), ("", ""))
+        return self.EURO_TIERS.get((matched_main, matched_extra), ("", ""))
 
     @staticmethod
     def _freq_label(count: int, total_draws: int) -> str:
@@ -820,7 +820,7 @@ class ArchiveTabFlet:
 
         # Wypełnienie listy
         for record in records:
-            record_id, game_type, numbers, extra_numbers, actual_numbers, actual_extra_numbers, created_date, prize_amount, prize_currency, _ticket_price, source = record
+            record_id, game_type, numbers, extra_numbers, actual_numbers, actual_extra_numbers, created_date, prize_amount, prize_currency, _ticket_price, source, draw_date = record
 
             # Parsowanie zestawów (separator '|'; stare rekordy bez '|' = jeden zestaw)
             main_sets: list[str] = numbers.split("|") if numbers else []
@@ -864,6 +864,8 @@ class ArchiveTabFlet:
                 date_display = date_obj.strftime("%Y-%m-%d %H:%M")
             except ValueError:
                 date_display = created_date
+            if actual_numbers:
+                date_display += "\n" + (draw_date or "Brak daty losowania")
 
             # Kolor tła (wg pochodzenia kuponu, osobno dla trybu jasnego/ciemnego) i kolor nazwy gry
             bg_light, bg_dark, accent_color, _label = self.SOURCE_STYLES.get(
@@ -904,8 +906,9 @@ class ArchiveTabFlet:
                                     ft.IconButton(
                                         icon=ft.Icons.ADD_CIRCLE_OUTLINE,
                                         icon_color="#1d4ed8",
-                                        tooltip="Dodaj wynik",
-                                        data={"id": record_id, "type": game_type},
+                                        tooltip="Edytuj wynik i datę losowania" if actual_numbers else "Dodaj wynik",
+                                        data={"id": record_id, "type": game_type, "actual": actual_numbers,
+                                              "stars": actual_extra_numbers, "draw_date": draw_date},
                                         on_click=self.handle_add_result,
                                     ),
                                     ft.IconButton(
@@ -952,7 +955,7 @@ class ArchiveTabFlet:
     def handle_add_result(self, e: Any) -> None:  # type: ignore
         """Handler dla przycisku dodaj wynik"""
         data = e.control.data
-        self.add_actual_result(data["id"], data["type"])
+        self.add_actual_result(data["id"], data["type"], data["actual"], data["stars"], data["draw_date"])
 
     def handle_edit_numbers(self, e: Any) -> None:  # type: ignore
         """Handler dla przycisku edycji wpisanych liczb kuponu"""
@@ -1025,97 +1028,53 @@ class ArchiveTabFlet:
         dialog.open = True
         self.page.update()  # type: ignore
     
-    def add_actual_result(self, record_id: int, game_type: str) -> None:
-        """Dodanie faktycznego wyniku losowania"""
-        main_entry = ft.TextField(  # type: ignore
-            label="Liczby główne" if game_type == "Eurojackpot" else "Liczby (oddzielone spacjami)",
-            hint_text="Przykład: 1 12 23 34 45 49",
-            width=400,
+    def add_actual_result(
+        self, record_id: int, game_type: str, numbers: str | None = None,
+        stars: str | None = None, draw_date: str | None = None,
+    ) -> None:
+        """Pozwala też uzupełnić datę wcześniej zapisanego wyniku."""
+        day = ft.TextField(
+            label="Data losowania", hint_text="RRRR-MM-DD lub DD.MM.RRRR",
+            value=draw_date or "", width=400,
         )
-        
-        extra_entry = None
-        if game_type == "Eurojackpot":
-            extra_entry = ft.TextField(  # type: ignore
-                label="Gwiazdy (oddzielone spacjami)",
-                hint_text="Przykład: 3 7",
-                width=400,
-            )
-        
-        def save_result(e: Any) -> None:  # type: ignore
+        main = ft.TextField(
+            label="Liczby główne" if game_type == "Eurojackpot" else "Liczby Lotto",
+            value=(numbers or "").replace(",", " "), width=400,
+        )
+        extra = ft.TextField(
+            label="Gwiazdy", value=(stars or "").replace(",", " "),
+            visible=game_type == "Eurojackpot", width=400,
+        )
+        error = ft.Text(color=ft.Colors.ERROR, visible=False)
+
+        def save_result() -> None:
             try:
-                # Pobierz i waliduj liczby główne
-                main_text = (main_entry.value or "").strip()
-                main_nums = [int(x) for x in main_text.split()]
-                
-                if game_type == "Lotto":
-                    if len(main_nums) != 6:
-                        self.show_snackbar("Lotto wymaga dokładnie 6 liczb!", "#b91c1c")
-                        return
-                    actual_main = ",".join(str(x) for x in sorted(main_nums))
-                    actual_extra = None
-                else:  # Eurojackpot
-                    if len(main_nums) != 5:
-                        self.show_snackbar("Eurojackpot wymaga dokładnie 5 liczb głównych!", "#b91c1c")
-                        return
-                    
-                    assert extra_entry is not None
-                    extra_text = (extra_entry.value or "").strip()
-                    extra_nums = [int(x) for x in extra_text.split()]
-                    
-                    if len(extra_nums) != 2:
-                        self.show_snackbar("Eurojackpot wymaga dokładnie 2 gwiazd!", "#b91c1c")
-                        return
-                    
-                    actual_main = ",".join(str(x) for x in sorted(main_nums))
-                    actual_extra = ",".join(str(x) for x in sorted(extra_nums))
-                
-                # Zapisz do bazy
-                self.database.update_actual_result(record_id, actual_main, actual_extra)
+                date_iso = self._parse_draw_date(day.value or "")
+                actual, actual_stars = parse_draw_numbers(game_type, main.value or "", extra.value or "")
+                self.database.update_actual_result(record_id, actual, actual_stars, date_iso)
+            except ValueError as ex:
+                error.value = str(ex)
+            except sqlite3.Error:
+                logging.exception("Błąd zapisu wyniku kuponu")
+                error.value = "Nie udało się zapisać wyniku."
+            else:
+                self.page.pop_dialog()
                 self.refresh_archive()
-                dialog.open = False
-                self.page.update()  # type: ignore
-                self.show_snackbar("Faktyczny wynik dodany! Trafności obliczone automatycznie!", "#15803d")
-                
-            except ValueError:
-                self.show_snackbar("Wprowadź poprawne liczby całkowite!", "#b91c1c")
-        
-        def cancel_dialog(e: Any) -> None:  # type: ignore
-            dialog.open = False
-            self.page.update()  # type: ignore
-        
-        # Zawartość dialogu
-        content_items: list[ft.Control] = [
-            ft.Text(value=f"Wprowadź faktyczny wynik losowania {game_type}", size=16, weight=ft.FontWeight.BOLD),  # type: ignore
-            ft.Container(height=10),  # type: ignore
-            main_entry,
-        ]
-        
-        if extra_entry:
-            content_items.append(ft.Container(height=10))  # type: ignore
-            content_items.append(extra_entry)  # type: ignore
-        
-        dialog = ft.AlertDialog(  # type: ignore
+                self.show_snackbar("Zapisano wynik i datę losowania. Przeliczono trafienia.", self.SUCCESS_COLOR)
+                return
+            error.visible = True
+            self.page.update()
+
+        self.page.show_dialog(ft.AlertDialog(
             modal=True,
-            title=ft.Text(value=f"Dodaj faktyczny wynik - {game_type}"),
-            content=ft.Container(
-                content=ft.Column(
-                    content_items,
-                    tight=True,
-                    spacing=5,
-                ),
-                width=450,
-            ),
+            title=ft.Text(f"Wynik losowania – {game_type}"),
+            content=ft.Column([day, main, extra, error], tight=True, spacing=14),
             actions=[
-                ft.TextButton(content="Anuluj", on_click=cancel_dialog),
-                ft.Button(content="✓ Zapisz", on_click=save_result, bgcolor="#15803d", color="white"),
+                ft.TextButton(content="Anuluj", on_click=lambda: self.page.pop_dialog()),
+                ft.Button(content="Zapisz", on_click=save_result),
             ],
-            actions_alignment=ft.MainAxisAlignment.END,
-        )
-        
-        self.page.overlay.append(dialog)  # type: ignore
-        dialog.open = True
-        self.page.update()  # type: ignore
-    
+        ))
+
     @staticmethod
     def _parse_draw_date(text: str) -> str:
         """Zamienia datę 'RRRR-MM-DD' lub 'DD.MM.RRRR' na ISO. Rzuca ValueError przy błędnej/przyszłej dacie."""
@@ -1128,21 +1087,6 @@ class ArchiveTabFlet:
                 raise ValueError("Data losowania nie może być z przyszłości!")
             return parsed.isoformat()
         raise ValueError("Podaj datę w formacie RRRR-MM-DD lub DD.MM.RRRR!")
-
-    @staticmethod
-    def _parse_draw_numbers(text: str, count: int, max_value: int, label: str) -> str:
-        """Waliduje liczby oddzielone spacjami i zwraca je posortowane jako 'a,b,c'. Rzuca ValueError z komunikatem."""
-        try:
-            nums = [int(x) for x in text.replace(",", " ").split()]
-        except ValueError:
-            raise ValueError("Wprowadź poprawne liczby całkowite oddzielone spacjami!") from None
-        if len(nums) != count:
-            raise ValueError(f"{label}: wymagane dokładnie {count} liczb!")
-        if any(n < 1 or n > max_value for n in nums):
-            raise ValueError(f"{label}: liczby muszą być z zakresu 1-{max_value}!")
-        if len(set(nums)) != count:
-            raise ValueError(f"{label}: liczby nie mogą się powtarzać!")
-        return ",".join(str(n) for n in sorted(nums))
 
     def add_draw_results_dialog(self, e: Any) -> None:  # type: ignore
         """Dialog do dodawania samych wyników losowań (data + liczby) – uwzględnianych w statystykach"""
@@ -1203,32 +1147,107 @@ class ArchiveTabFlet:
             self.refresh_archive()
             self.show_snackbar("Wynik losowania usunięty!", "#15803d")
 
-        def on_game_change(ev: Any) -> None:  # type: ignore
+        def refresh_game_fields() -> None:
             is_euro = game_dropdown.value == "Eurojackpot"
             main_field.label = "Wylosowane liczby (5 z 1-50)" if is_euro else "Wylosowane liczby (6 z 1-49)"
             main_field.hint_text = "np. 1 12 23 34 45" if is_euro else "np. 1 12 23 34 45 49"
             extra_field.visible = is_euro
             rebuild_list()
-            self.page.update()  # type: ignore
+
+        def on_game_change() -> None:
+            refresh_game_fields()
+            self.page.update()
 
         game_dropdown.on_select = on_game_change
+
+        def show_message(title: str, message: str) -> None:
+            self.page.show_dialog(ft.AlertDialog(
+                modal=True,
+                title=ft.Text(value=title),
+                content=ft.Text(value=message),
+                actions=[ft.TextButton(content="OK", on_click=lambda: self.page.pop_dialog())],
+            ))
+
+        async def import_results(ev: ft.Event[ft.OutlinedButton]) -> None:
+            game: str = ev.control.data
+            parse_file = parse_lotto_file if game == "Lotto" else parse_eurojackpot_file
+            try:
+                files = await ft.FilePicker().pick_files(
+                    dialog_title=f"Wczytaj wyniki {game}",
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=["txt"],
+                    with_data=True,
+                )
+                if not files:
+                    return
+                file = files[0]
+                data = file.bytes
+                if data is None and file.path:
+                    data = Path(file.path).read_bytes()
+                if data is None:
+                    show_message("Błąd importu", "Nie udało się odczytać wybranego pliku.")
+                    return
+                entries, invalid = parse_file(data.decode("utf-8-sig"))
+            except UnicodeDecodeError:
+                show_message("Błąd importu", "Zapisz plik TXT w kodowaniu UTF-8 i spróbuj ponownie.")
+                return
+            except (OSError, RuntimeError):
+                logging.exception("Nie udało się odczytać pliku z wynikami %s", game)
+                show_message("Błąd importu", "Nie udało się otworzyć pliku z wynikami.")
+                return
+
+            try:
+                added, filled = self.database.import_draw_results(game, entries)
+            except sqlite3.Error:
+                logging.exception("Nie udało się zapisać wyników %s", game)
+                show_message("Błąd importu", "Błąd bazy danych. Nie zapisano wyników z pliku.")
+                return
+
+            if entries:
+                game_dropdown.value = game
+                refresh_game_fields()
+                if added or filled:
+                    self.refresh_archive()
+                else:
+                    self.page.update()
+            skipped = len(entries) - len(added) + invalid
+            report = f"Wczytano: {len(added)}\nPominięto: {skipped}"
+            if invalid:
+                report += f" (w tym błędne wiersze: {invalid})"
+            if filled:
+                report += f"\nUzupełniono daty losowania na kuponach: {filled}"
+            show_message(f"Import wyników {game}", report)
+
+        def import_button(game: str, example: str) -> ft.OutlinedButton:
+            return ft.OutlinedButton(
+                content=f"{game} z pliku TXT",
+                icon=ft.Icons.UPLOAD_FILE,
+                style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=10, vertical=8)),
+                tooltip=f"Wczytaj wyniki {game}. Przykładowy wiersz\n{example}",
+                data=game,
+                on_click=import_results,
+            )
 
         def save_result(ev: Any) -> None:  # type: ignore
             game = game_dropdown.value or "Lotto"
             try:
                 draw_date = self._parse_draw_date(date_field.value or "")
-                if game == "Lotto":
-                    main_str = self._parse_draw_numbers(main_field.value or "", 6, 49, "Liczby")
-                    extra_str = None
-                else:
-                    main_str = self._parse_draw_numbers(main_field.value or "", 5, 50, "Liczby główne")
-                    extra_str = self._parse_draw_numbers(extra_field.value or "", 2, 12, "Gwiazdy")
+                main_str, extra_str = parse_draw_numbers(game, main_field.value or "", extra_field.value or "")
+                result_id = self.database.add_draw_result(game, draw_date, main_str, extra_str)
             except ValueError as ex:
                 self.show_snackbar(str(ex), "#b91c1c")
                 return
+            except sqlite3.Error:
+                logging.exception("Nie udało się zapisać wyniku losowania")
+                show_message("Błąd zapisu", "Nie udało się zapisać wyniku w bazie danych.")
+                return
 
-            if self.database.add_draw_result(game, draw_date, main_str, extra_str) is None:
-                self.show_snackbar(f"Wynik {game} z dnia {draw_date} już istnieje!", "#b91c1c")
+            if result_id is None:
+                show_message(
+                    "Wynik już istnieje",
+                    f"W grze {game} zapisano już taki zestaw wylosowanych liczb "
+                    f"lub wynik z dnia {draw_date}.",
+                )
                 return
 
             main_field.value = ""
@@ -1266,8 +1285,13 @@ class ArchiveTabFlet:
                 ),
                 width=450,
             ),
-            actions=[ft.TextButton(content="Zamknij", on_click=close_dialog)],
-            actions_alignment=ft.MainAxisAlignment.END,
+            actions=[
+                import_button("Lotto", "01.01.2026, 25 26 32 38 39 46"),
+                import_button("Eurojackpot", "02-01-2026   10 15 29 34 38   2 9"),
+                ft.TextButton(content="Zamknij", on_click=close_dialog),
+            ],
+            actions_alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            actions_overflow_button_spacing=6,
         )
         self.page.overlay.append(dialog)  # type: ignore
         dialog.open = True

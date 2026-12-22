@@ -1,13 +1,16 @@
 import asyncio
+import logging
+import sqlite3
 import subprocess
 import flet as ft  # type: ignore
 import random
 from database import LottomatDatabase, SOURCE_GENERATOR, SOURCE_STATISTICAL
 from archive_tab_flet import ArchiveTabFlet
 from statistical_generator import StatisticalGenerator
+from generator_controls import GeneratorControls
 from typing import Any
 
-VERSION = "1.8"
+VERSION = "2.0"
 
 
 class LottomatApp:
@@ -66,9 +69,9 @@ class LottomatApp:
         # Baza danych
         self.database = LottomatDatabase()
         self.stat_generator = StatisticalGenerator(self.database)
+        self.stat_controls = GeneratorControls(self.page, self.stat_generator)
         
-        # Widok archiwum (inicjalizowany przy tworzeniu zakładki)
-        self.archive_view: ArchiveTabFlet | None = None
+        self.archive_view = ArchiveTabFlet(self.page, self.database)
         
         # Kontenery na kulki
         self.lotto_balls_container = ft.Row(spacing=10, alignment=ft.MainAxisAlignment.CENTER)
@@ -105,7 +108,7 @@ class LottomatApp:
         """Wyświetla wygenerowane liczby Lotto wraz z oznaczeniem ich pochodzenia"""
         self.lotto_numbers = numbers
         self.lotto_source = source
-        self.lotto_source_text.value = "📊 Wygenerowano ze statystyk" if source == SOURCE_STATISTICAL else ""
+        self.lotto_source_text.value = f"📊 Ze statystyk · {self.stat_generator.profile.name}" if source == SOURCE_STATISTICAL else ""
         self.lotto_balls_container.controls.clear()
         for num in self.lotto_numbers:
             self.lotto_balls_container.controls.append(self.create_ball(num, self.lotto_color))
@@ -116,7 +119,7 @@ class LottomatApp:
         self.euro_main_numbers = main_numbers
         self.euro_star_numbers = star_numbers
         self.euro_source = source
-        self.euro_source_text.value = "📊 Wygenerowano ze statystyk" if source == SOURCE_STATISTICAL else ""
+        self.euro_source_text.value = f"📊 Ze statystyk · {self.stat_generator.profile.name}" if source == SOURCE_STATISTICAL else ""
         self.euro_main_balls_container.controls.clear()
         for num in self.euro_main_numbers:
             self.euro_main_balls_container.controls.append(self.create_ball(num, self.euro_color))
@@ -137,7 +140,12 @@ class LottomatApp:
 
     def generate_lotto_statistical(self, e: Any) -> None:  # type: ignore
         """Generowanie liczb Lotto na podstawie statystyk wyników losowań z bazy"""
-        numbers = self.stat_generator.generate_lotto()
+        try:
+            numbers = self.stat_generator.generate_lotto(self.lotto_pending_sets)
+        except sqlite3.Error:
+            logging.exception("Błąd odczytu historii Lotto")
+            self.show_snackbar("Nie udało się odczytać wyników Lotto.", self.lotto_color)
+            return
         if numbers is None:
             self._not_enough_draws_message()
             return
@@ -153,7 +161,12 @@ class LottomatApp:
 
     def generate_eurojackpot_statistical(self, e: Any) -> None:  # type: ignore
         """Generowanie liczb Eurojackpot na podstawie statystyk wyników losowań z bazy"""
-        result = self.stat_generator.generate_eurojackpot()
+        try:
+            result = self.stat_generator.generate_eurojackpot(self.euro_pending_sets)
+        except sqlite3.Error:
+            logging.exception("Błąd odczytu historii Eurojackpot")
+            self.show_snackbar("Nie udało się odczytać wyników Eurojackpot.", self.lotto_color)
+            return
         if result is None:
             self._not_enough_draws_message()
             return
@@ -246,6 +259,9 @@ class LottomatApp:
         if self.lotto_pending_sets and self.lotto_pending_source != self.lotto_source:
             self.show_snackbar("Kupon nie może mieszać zestawów z różnych generatorów – zarchiwizuj go lub wyczyść!", "#b91c1c")
             return
+        if self.lotto_numbers in self.lotto_pending_sets:
+            self.show_snackbar("Ten zestaw już jest na kuponie.", self.lotto_color)
+            return
         self.lotto_pending_sets.append(self.lotto_numbers[:])
         self.lotto_pending_source = self.lotto_source
         self._refresh_lotto_pending_display()
@@ -324,6 +340,9 @@ class LottomatApp:
         if self.euro_pending_sets and self.euro_pending_source != self.euro_source:
             self.show_snackbar("Kupon nie może mieszać zestawów z różnych generatorów – zarchiwizuj go lub wyczyść!", "#b91c1c")
             return
+        if (self.euro_main_numbers, self.euro_star_numbers) in self.euro_pending_sets:
+            self.show_snackbar("Ten zestaw już jest na kuponie.", self.lotto_color)
+            return
         self.euro_pending_sets.append((self.euro_main_numbers[:], self.euro_star_numbers[:]))
         self.euro_pending_source = self.euro_source
         self._refresh_euro_pending_display()
@@ -361,8 +380,7 @@ class LottomatApp:
         n = len(sets_to_save)
         label = f"{n} zestawy" if n in (2, 3, 4) else (f"{n} zestawów" if n > 4 else "1 zestaw")
         self.show_snackbar(f"Kupon Lotto ({label}) dodany do archiwum! 💾", "#1d4ed8")
-        if self.archive_view is not None:
-            self.archive_view.refresh_archive()
+        self.archive_view.refresh_archive()
         self.page.update()  # type: ignore
 
     def archive_eurojackpot(self, e: Any) -> None:  # type: ignore
@@ -390,8 +408,7 @@ class LottomatApp:
         n = len(main_sets)
         label = f"{n} zestawy" if n in (2, 3, 4) else (f"{n} zestawów" if n > 4 else "1 zestaw")
         self.show_snackbar(f"Kupon Eurojackpot ({label}) dodany do archiwum! 💾", "#1d4ed8")
-        if self.archive_view is not None:
-            self.archive_view.refresh_archive()
+        self.archive_view.refresh_archive()
         self.page.update()  # type: ignore
     
     def show_snackbar(self, message: str, color: str) -> None:
@@ -712,9 +729,10 @@ class LottomatApp:
                             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                             spacing=5,
                         ),
-                        padding=ft.Padding.only(top=20, bottom=30),
+                        padding=ft.Padding.only(top=20, bottom=14),
                         alignment=ft.alignment.Alignment.CENTER,
                     ),
+                    self.stat_controls.build(),
                     
                     # Sekcje gier obok siebie (2 kolumny)
                     ft.ResponsiveRow(
@@ -742,7 +760,6 @@ class LottomatApp:
     
     def create_archive_tab(self) -> ft.Container:
         """Tworzenie zakładki archiwum"""
-        self.archive_view = ArchiveTabFlet(self.page, self.database)
         return self.archive_view.build()
     
     def switch_tab(self, e: Any) -> None:  # type: ignore

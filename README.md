@@ -1,92 +1,127 @@
 # 🎰 Lottomat
 
-**Generator szczęśliwych liczb do gier losowych** — nowoczesna aplikacja desktopowa z archiwum wyników.
+[![Wersja 2.0](https://img.shields.io/badge/wersja-2.0-6366f1)](https://github.com/ZuraffPL/lottomat/releases/tag/v2.0)
+![Python 3.14](https://img.shields.io/badge/Python-3.14-15803d)
+![Flet 1.0.0](https://img.shields.io/badge/Flet-1.0.0-3b82f6)
+[![Licencja CC BY 4.0](https://img.shields.io/badge/licencja-CC%20BY%204.0-blue)](LICENSE)
 
-![Version](https://img.shields.io/badge/wersja-1.8-6366f1)
-![Python](https://img.shields.io/badge/Python-3.14-15803d)
-![License](https://img.shields.io/badge/licencja-CC%20BY%204.0-blue)
+Lottomat to aplikacja desktopowa do tworzenia kuponów **Lotto** i **Eurojackpot**, sprawdzania trafień i prowadzenia własnego archiwum. W wersji 2.0 możesz wczytać historię losowań z plików TXT, ustawić profil generatora i porównać go z generatorem losowym na wcześniejszych wynikach.
 
----
+[Instalacja](#instalacja-na-windows) · [Aktualizacja](#aktualizacja-do-wersji-20) · [Import TXT](#import-wyników-z-plików-txt) · [Profile](#profile-generatora) · [Symulator](#symulator-historyczny)
 
-## Funkcje
+## Instalacja na Windows
 
-- **Lotto** — generuje 6 losowych liczb z zakresu 1–49 (bez powtórzeń)
-- **Eurojackpot** — generuje 5 liczb z zakresu 1–50 oraz 2 gwiazdy z zakresu 1–12 (bez powtórzeń)
-- **Kupony wielozestawowe** — do 10 zestawów liczb w jednym zakładzie; każdy zestaw porównywany z wynikiem osobno
-- **Archiwum** — zapis i przeglądanie historii zakładów z bazą SQLite; rekordy automatycznie dopasowują wysokość do liczby zestawów
-- **Dodawanie własnych liczb** — możliwość ręcznego wprowadzenia zestawu zamiast losowania
-- **Kopiowanie do schowka** — szybkie skopiowanie wylosowanych liczb
-- **Tryb jasny / ciemny** — przełączanie motywu
-- **Splash screen** — ekran powitalny z informacjami o aplikacji
-- **Kwota wygranej** — dla rekordów trafionych w stopień wygranej można wpisać kwotę wygranej w PLN lub EUR
-- **Statystyki finansowe** — podsumowanie wydatków na kupony i wygranych z bilansem, osobno dla Lotto i Eurojackpot oraz łącznie
-- **Zarządzanie cenami zakładów** — edytowalna cena zakładu Lotto (domyślnie 4 PLN) i Eurojackpot (domyślnie 12,50 PLN); zmiana dotyczy tylko nowych kuponów, historyczne zachowują cenę z momentu dodania
-- **Najczęstsze pary gwiazd** — w sekcji statystyk, obok par głównych Eurojackpot, wyświetlane są najczęstsze pary liczb dodatkowych (gwiazd)
-- **Częstotliwość najczęstszych liczb** — nowa sekcja po Finansach pokazująca co ile losowań średnio pojawia się każda z top 5 najczęstszych liczb (osobno liczby główne i gwiazdy EJ)
-- **Edycja wpisanych liczb kuponu** — w archiwum można poprawić błędnie wpisane liczby zestawu (lub wszystkich zestawów) kuponu bez konieczności jego usuwania
-- **Same wyniki losowań** — przycisk „🎯 Wyniki losowań” w archiwum pozwala zapisać datę losowania i wylosowane liczby (bez kuponu); wyniki trafiają do osobnej tabeli `draw_results` i są wliczane do statystyk liczb, par i trójek (identyczne wyniki z kuponów i z tej listy liczone są raz)
-- **Odstęp między trafieniami** — przy najczęstszych liczbach, parach i trójkach obok procentu wyświetlane jest, co ile losowań średnio dana liczba/układ się trafia, np. `12× (24%, co 4.2 los.)`
-- **Generator ze statystyk** — przycisk „📊 Ze statystyk” obok „🎲 Generuj liczby” (Lotto i Eurojackpot) losuje zestaw na podstawie faktycznych wyników losowań z bazy (z kuponów z wynikiem oraz z listy „Wyniki losowań”; wymaga min. 10 losowań danej gry). Liczby są losowane z wagami (częstotliwość względem oczekiwanej + zaległość od ostatniego wystąpienia), a zestaw musi pasować do typowej struktury historycznych losowań: rozkład parzyste/nieparzyste i niskie/wysokie, zakres sumy (10.–90. percentyl), liczba kolejnych liczb; spośród poprawnych kandydatów preferowane są zestawy z częstymi parami. Wynik można dodać do kuponu i zarchiwizować jak każdy inny (kupon nie miesza zestawów z różnych generatorów). Uwaga: losowania są niezależne – statystyka nie zwiększa szans na wygraną
-- **Kolory wierszy archiwum wg pochodzenia kuponu** — tło wiersza (i pasek akcentu z lewej) odróżnia kupony z generatora losowego (indygo), własne liczby (bursztyn) i generator ze statystyk (zieleń); osobne odcienie dla trybu jasnego i ciemnego, legenda nad listą. Pochodzenie zapisywane jest w kolumnie `source` (starsze rekordy mają wartość `generator`)
+Wersję 2.0 przetestowano z Pythonem 3.14.7 i Flet 1.0.0. Baza SQLite jest częścią standardowej biblioteki Pythona.
 
----
+1. Pobierz [kod źródłowy wersji 2.0 w pliku ZIP](https://github.com/ZuraffPL/lottomat/archive/refs/tags/v2.0.zip) i rozpakuj archiwum.
+2. Otwórz PowerShell w katalogu zawierającym plik `Uruchom_Lottomat.bat`.
+3. Utwórz środowisko, zainstaluj Flet i uruchom aplikację.
 
-## Stack technologiczny
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install flet==1.0.0
+.\Uruchom_Lottomat.bat
+```
 
-| Warstwa   | Technologia                     |
-|-----------|---------------------------------|
-| Język     | Python 3.14                     |
-| UI        | Flet (Flutter-based, cross-platform) |
-| Baza danych | SQLite3 (stdlib)              |
-| Launcher  | `.bat` (Windows)                |
+Przy kolejnych uruchomieniach wystarczy dwukrotnie kliknąć `Uruchom_Lottomat.bat`. Skrypt korzysta z Pythona w katalogu `.venv`.
 
----
+Jeśli korzystasz z Gita, możesz zamiast pobierania ZIP sklonować repozytorium i wykonać powyższe polecenia w katalogu `lottomat`.
 
-## Wymagania
-
-- Python 3.12+
-- [Flet](https://flet.dev/) (`pip install flet`)
-
----
-
-## Uruchomienie
-
-### Windows (zalecane)
-
-Uruchom plik `Uruchom_Lottomat.bat` — automatycznie aktywuje środowisko wirtualne i startuje aplikację.
-
-### Ręcznie (PowerShell / bash)
-
-```bash
-# Klonuj repozytorium
+```powershell
 git clone https://github.com/ZuraffPL/lottomat.git
 cd lottomat
-
-# Utwórz i aktywuj środowisko wirtualne
-python -m venv .venv
-.venv\Scripts\Activate.ps1   # Windows PowerShell
-# source .venv/bin/activate  # Linux/macOS
-
-# Zainstaluj zależności
-pip install flet
-
-# Uruchom
-python lottomat_flet.py
 ```
 
----
+## Aktualizacja do wersji 2.0
 
-## Struktura projektu
+Zamknij aplikację i zrób kopię pliku `lottomat_archive.db`. Przy aktualizacji w tym samym katalogu zachowaj ten plik. Jeśli rozpakowujesz wersję 2.0 do nowego katalogu, skopiuj do niego bazę przed pierwszym uruchomieniem i utwórz środowisko zgodnie z instrukcją instalacji.
 
+Przy pierwszym uruchomieniu Lottomat dodaje do archiwum osobne pole na **datę losowania**. Data dodania kuponu pozostaje bez zmian. Datę starszego losowania możesz wpisać przy kuponie lub uzupełnić przez ponowny import wyników z TXT. Aplikacja przypisuje datę tylko przy jednoznacznym dopasowaniu i zachowuje daty już zapisane.
+
+## Kupony i archiwum
+
+| Gra | Liczby główne | Gwiazdy | Domyślna cena zestawu |
+|---|---|---|---|
+| Lotto | 6 z 49 | — | 4,00 zł |
+| Eurojackpot | 5 z 50 | 2 z 12 | 12,50 zł |
+
+- W zakładce **Generator** wybierz **Generuj liczby** lub **Ze statystyk**. Możesz skopiować wynik do schowka albo dodać do 10 różnych zestawów do jednego kuponu. Jeden kupon zawiera zestawy z jednego generatora.
+- W **Archiwum** możesz dodać własne liczby, poprawić wpisany zestaw, przypisać wynik i datę losowania oraz zapisać wygraną w PLN lub EUR. Każdy zestaw jest sprawdzany osobno.
+- Kolory wierszy rozróżniają kupony losowe, statystyczne i wpisane ręcznie. Aplikacja obsługuje jasny i ciemny motyw.
+- Statystyki obejmują trafienia, wydatki, wygrane, bilans oraz częstość występowania liczb, par i trójek. Zmiana ceny zakładu dotyczy tylko nowych kuponów.
+
+## Import wyników z plików TXT
+
+Otwórz **Archiwum → Wyniki losowań**. Na dole okna wybierz **Lotto z pliku TXT** lub **Eurojackpot z pliku TXT**. Oba przyciski są widoczne od razu. Przygotuj osobny plik UTF-8 dla każdej gry, bez nagłówka, z jednym losowaniem w wierszu.
+
+**Lotto** wymaga daty `DD.MM.RRRR`, przecinka i sześciu liczb oddzielonych spacjami.
+
+```text
+01.01.2026, 25 26 32 38 39 46
+03.01.2026, 7 10 21 22 42 45
 ```
-lottomat_flet.py      → główna klasa LottomatApp (UI + logika)
-archive_tab_flet.py   → widok archiwum (ArchiveTabFlet)
-statistical_generator.py → generator liczb ze statystyk (StatisticalGenerator)
-database.py           → warstwa danych SQLite (LottomatDatabase)
-Uruchom_Lottomat.bat  → launcher Windows
+
+**Eurojackpot** wymaga daty `DD-MM-RRRR`, pięciu liczb głównych i dwóch gwiazd. Pola mogą być oddzielone spacjami lub tabulatorami.
+
+```text
+02-01-2026   10 15 29 34 38   2 9
+06-01-2026   21 23 30 33 38   8 12
 ```
 
----
+Po imporcie aplikacja podaje liczbę dodanych i pominiętych wyników oraz, w razie potrzeby, liczbę błędnych wierszy i uzupełnionych dat kuponów.
+
+- Import i ręczne dodawanie sprawdzają wyniki zapisane samodzielnie oraz przypisane do kuponów. Typy gracza nie blokują importu.
+- W obrębie gry identyczny wynik jest liczony raz, niezależnie od kolejności liczb i daty dodania kuponu. W Eurojackpot muszą zgadzać się także obie gwiazdy.
+- Jeżeli pod daną datą widnieje już inny wynik tej gry, import zachowuje istniejący wpis. Puste wiersze pomija bez wliczania ich do raportu. Błędne daty, daty z przyszłości i niepoprawne zestawy liczb zalicza do błędnych wierszy.
+
+## Profile generatora
+
+Przycisk **Ze statystyk** wymaga co najmniej **10 różnych wyników** wybranej gry. Otwórz **Generator → Profil**, wybierz ustawienia i kliknij **Zastosuj**. Aplikacja zapamięta profil wspólny dla obu gier.
+
+| Profil | Jak dobiera zestawy |
+|---|---|
+| Zrównoważony | Nadaje równą wagę częstości i przerwie od ostatniego wystąpienia liczby. |
+| Gorące liczby | Preferuje liczby częściej występujące w historii. |
+| Zimne liczby | Zwiększa wagę liczb, których najdłużej nie było w losowaniach. |
+| Historyczny | Mocniej uwzględnia pary, trójki i strukturę wcześniejszych wyników. |
+| Zróżnicowany | Najsilniej ogranicza powtarzanie liczb i par na jednym kuponie. |
+| Własny | Pozwala regulować wpływ poszczególnych cech i okresów historii. |
+
+Generator sprowadza częstość i długość przerwy do wspólnej skali. Domyślne wagi częstości wynoszą 20% dla ostatnich 10 losowań, 30% dla ostatnich 30, 20% dla ostatnich 60 i 30% dla całej historii. Okresy nakładają się na siebie.
+
+Generator ocenia kandydatów m.in. na podstawie sumy liczb, parzystości, przedziałów, odstępów i powtórek z ostatniego losowania. Nietypowy układ nadal może zostać wybrany. Przy tworzeniu kolejnych zestawów generator bierze pod uwagę zawartość kuponu i unika powtarzania par gwiazd.
+
+## Symulator historyczny
+
+Wybierz **Generator → Symulator**, ustaw grę, liczbę zestawów na kuponie (1–10) oraz liczbę powtórzeń (do 100). Kliknij **Uruchom symulację**.
+
+Symulator potrzebuje co najmniej **51 losowań z jednoznaczną datą**. Pierwsze 50 tworzy historię początkową. Przy każdym następnym kroku aktywny profil korzysta wyłącznie z wcześniejszych wyników. Oba generatory przygotowują tyle samo zestawów. Raport porównuje liczbę trafień według stopni wygranej i odsetek wygrywających zestawów.
+
+Symulację można przerwać. Próbne kupony nie trafiają do archiwum. Wyniki bez jednoznacznej daty pozostają w statystykach ogólnych, ale są pomijane w symulacji i obliczeniach zależnych od kolejności losowań.
+
+> Losowania są niezależne. Wynik symulacji opisuje wcześniejsze próby i nie pozwala przewidzieć przyszłych wygranych.
+
+## Pliki projektu i testy
+
+| Plik | Rola |
+|---|---|
+| `lottomat_flet.py` | Uruchamianie aplikacji, generator i tworzenie kuponów |
+| `archive_tab_flet.py` | Archiwum, import i statystyki |
+| `database.py` | Obsługa SQLite i aktualizacja struktury bazy |
+| `draw_results.py` | Odczyt i walidacja wyników obu gier |
+| `generator_controls.py` | Okna ustawień profilu i symulatora |
+| `generator_profile.py` | Profile i regulowane wagi |
+| `statistical_generator.py` | Porządkowanie historii i generowanie zestawów |
+| `number_pool.py` | Obliczanie wag liczb i ocena zestawów |
+| `simulation.py` | Porównanie generatorów na danych historycznych |
+| `test_statistical_generator.py` | Testy generatora, dat i symulacji |
+| `Uruchom_Lottomat.bat` | Skrypt uruchamiający dla Windows |
+
+Testy korzystają z danych testowych i tymczasowych baz SQLite. Uruchom je w katalogu projektu.
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -v
+```
 
 ## Autor
 
@@ -97,19 +132,18 @@ Uruchom_Lottomat.bat  → launcher Windows
 ## Historia wersji
 
 | Wersja | Zmiany |
-|--------|--------|
-| 1.8 | Generator liczb ze statystyk (przycisk „📊 Ze statystyk” dla Lotto i Eurojackpot, archiwizacja jako kupon); kolumna `source` w archiwum i kolorowanie tła wierszy wg pochodzenia kuponu (generator / własne liczby / statystyki) w trybie jasnym i ciemnym, legenda kolorów |
-| 1.7 | Dodawanie samych wyników losowań (data + liczby, osobna tabela `draw_results`) wliczanych do statystyk liczb, par i trójek; przy najczęstszych liczbach, parach i trójkach obok procentu wyświetlany jest średni odstęp w losowaniach (np. `12× (24%, co 4.2 los.)`); identyczne wyniki z kuponów i z listy wyników liczone jako jedno losowanie; poprawki typowania w `archive_tab_flet.py` |
-| 1.5 | Najczęstsze pary gwiazd Eurojackpot wyświetlane obok par głównych; sekcja częstotliwości najczęstszych liczb (co ile losowań); poprawka czytelności statystyk w trybie ciemnym |
-| 1.4 | Statystyki najczęstszych par i trójek liczb w wynikach losowania (top 5, osobno dla Lotto i Eurojackpot); poprawka kopiowania do schowka i archiwizacji własnych liczb dla Flet 0.84+ |
-| 1.3 | Kwota wygranej przy trafionych stopniach, statystyki finansowe (wydatki/wygrane/bilans), zarządzanie cenami zakładów z historycznym zachowaniem ceny przy zmianie |
-| 1.2 | Kupony wielozestawowe (do 10 zestawów/zakład), auto-wysokość wierszy w archiwum, zastąpienie DataTable niestandardową listą |
-| 1.1 | Archiwum zakładów, statystyki, dodawanie własnych liczb, tryb ciemny |
-| 1.0 | Pierwsza wersja: generator Lotto i Eurojackpot |
-
----
+|---|---|
+| [2.0](https://github.com/ZuraffPL/lottomat/releases/tag/v2.0) | Import TXT obu gier, wykrywanie duplikatów, osobne daty losowań, sześć profili generatora, ocena zestawów i symulator historyczny |
+| 1.8 | Generator ze statystyk i kolorowanie wierszy archiwum według pochodzenia kuponu |
+| 1.7 | Zapisywanie wyników bez kuponu, średnie odstępy między wystąpieniami i jednokrotne zliczanie identycznych wyników |
+| 1.6 | Edycja liczb kuponu w archiwum i poprawki zgodności z Flet 0.80+ |
+| 1.5 | Najczęstsze pary gwiazd, częstotliwość liczb i poprawki czytelności w trybie ciemnym |
+| 1.4 | Statystyki par i trójek, poprawki schowka oraz archiwizacji własnych liczb |
+| 1.3 | Kwoty wygranych, statystyki finansowe i zarządzanie cenami zakładów |
+| 1.2 | Kupony wielozestawowe i automatyczna wysokość wierszy archiwum |
+| 1.1 | Archiwum zakładów, statystyki, własne liczby i tryb ciemny |
+| 1.0 | Pierwsza wersja generatora Lotto i Eurojackpot |
 
 ## Licencja
 
-Ten projekt jest udostępniony na licencji [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE).  
-Możesz swobodnie używać, kopiować, modyfikować i dystrybuować projekt, pod warunkiem podania autorstwa.
+Projekt jest udostępniony na licencji [Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE).

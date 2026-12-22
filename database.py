@@ -1,8 +1,11 @@
 """Moduł do zarządzania bazą danych archiwum"""
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 
-type Record = tuple[int, str, str, str | None, str | None, str | None, str, float | None, str | None, float | None, str]
+from draw_results import DrawEntry
+
+type Record = tuple[int, str, str, str | None, str | None, str | None, str, float | None, str | None, float | None, str, str | None]
 
 # Pochodzenie kuponu w archiwum
 SOURCE_GENERATOR = "generator"  # bazowy generator losowy
@@ -11,6 +14,7 @@ SOURCE_STATISTICAL = "statistical"  # generator oparty na statystykach z wynikó
 
 
 type DrawResult = tuple[int, str, str, str, str | None]  # (id, game_type, draw_date, numbers, extra_numbers)
+type DrawKey = tuple[tuple[int, ...], tuple[int, ...]]
 
 
 class LottomatDatabase:
@@ -21,7 +25,7 @@ class LottomatDatabase:
     
     def create_tables(self) -> None:
         """Tworzenie tabel w bazie danych"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS archive (
@@ -81,6 +85,9 @@ class LottomatDatabase:
         if 'source' not in columns:
             cursor.execute("ALTER TABLE archive ADD COLUMN source TEXT DEFAULT 'generator'")
 
+        if 'draw_date' not in columns:
+            cursor.execute("ALTER TABLE archive ADD COLUMN draw_date TEXT DEFAULT NULL")
+
     def _ensure_default_settings(self, cursor: sqlite3.Cursor) -> None:
         """Ustawia domyślne wartości w tabeli settings jeśli nie istnieją"""
         defaults = [("lotto_price", "4.0"), ("eurojackpot_price", "12.5")]
@@ -89,7 +96,7 @@ class LottomatDatabase:
 
     def get_setting(self, key: str) -> str | None:
         """Pobiera wartość ustawienia"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
             row = cursor.fetchone()
@@ -97,7 +104,7 @@ class LottomatDatabase:
 
     def set_setting(self, key: str, value: str) -> None:
         """Zapisuje wartość ustawienia"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
 
@@ -127,7 +134,7 @@ class LottomatDatabase:
         """
         if ticket_price is None:
             ticket_price = self.get_lotto_price()
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             numbers_str = "|".join(",".join(str(n) for n in s) for s in sets)
             record_id = self._get_next_id(cursor)
@@ -151,7 +158,7 @@ class LottomatDatabase:
         """
         if ticket_price is None:
             ticket_price = self.get_eurojackpot_price()
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             main_str = "|".join(",".join(str(n) for n in s) for s in main_sets)
             stars_str = "|".join(",".join(str(n) for n in s) for s in star_sets)
@@ -164,11 +171,11 @@ class LottomatDatabase:
 
     def get_all_records(self) -> list[Record]:
         """Pobranie wszystkich rekordów z archiwum"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT id, game_type, numbers, extra_numbers, actual_numbers, actual_extra_numbers, created_date,
-                       prize_amount, prize_currency, ticket_price, COALESCE(source, 'generator')
+                       prize_amount, prize_currency, ticket_price, COALESCE(source, 'generator'), draw_date
                 FROM archive
                 ORDER BY created_date DESC
             """)
@@ -176,11 +183,11 @@ class LottomatDatabase:
     
     def get_records_by_game(self, game_type: str) -> list[Record]:
         """Pobranie rekordów dla konkretnej gry"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT id, game_type, numbers, extra_numbers, actual_numbers, actual_extra_numbers, created_date,
-                       prize_amount, prize_currency, ticket_price, COALESCE(source, 'generator')
+                       prize_amount, prize_currency, ticket_price, COALESCE(source, 'generator'), draw_date
                 FROM archive
                 WHERE game_type = ?
                 ORDER BY created_date DESC
@@ -199,34 +206,97 @@ class LottomatDatabase:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM archive")
     
-    def _get_next_draw_result_id(self, cursor: sqlite3.Cursor) -> int:
-        """Zwraca najniższe wolne ID w tabeli draw_results (wypełnia luki)"""
-        cursor.execute("SELECT id FROM draw_results ORDER BY id")
-        existing: set[int] = {row[0] for row in cursor.fetchall()}
-        i = 1
-        while i in existing:
-            i += 1
-        return i
+    @staticmethod
+    def _draw_key(numbers: str, extra: str | None) -> DrawKey:
+        """Kolejność liczb w każdej z dwóch pul nie ma znaczenia."""
+        def sorted_numbers(text: str) -> tuple[int, ...]:
+            return tuple(sorted(int(n) for n in text.split(",") if n.strip()))
 
-    def add_draw_result(self, game_type: str, draw_date: str, numbers: str, extra_numbers: str | None = None) -> int | None:
-        """Dodanie samego wyniku losowania (data 'YYYY-MM-DD' + wylosowane liczby).
-        Zwraca ID nowego rekordu lub None, gdy wynik dla tej gry i daty już istnieje.
-        """
-        try:
-            with sqlite3.connect(self.db_name) as conn:
-                cursor = conn.cursor()
-                result_id = self._get_next_draw_result_id(cursor)
-                cursor.execute("""
+        return sorted_numbers(numbers), sorted_numbers(extra or "")
+
+    def add_draw_results(self, game_type: str, entries: list[DrawEntry]) -> list[int]:
+        """Zapisuje nowe wyniki w jednej transakcji i zwraca przydzielone ID."""
+        return self.import_draw_results(game_type, entries, fill_dates=False)[0]
+
+    def import_draw_results(
+        self, game_type: str, entries: list[DrawEntry], *, fill_dates: bool = True
+    ) -> tuple[list[int], int]:
+        """Zwraca ID nowych wyników i liczbę kuponów, którym uzupełniono datę."""
+        if not entries:
+            return [], 0
+        added: list[int] = []
+        filled = 0
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
+            # Zablokuj równoległy zapis na czas sprawdzania i dodawania wyników.
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("""
+                SELECT NULL, draw_date, numbers, extra_numbers FROM draw_results WHERE game_type = ?
+                UNION ALL
+                SELECT id, draw_date, actual_numbers, actual_extra_numbers FROM archive
+                WHERE game_type = ? AND actual_numbers IS NOT NULL
+            """, (game_type, game_type))
+            known: set[DrawKey] = set()
+            missing: dict[DrawKey, list[int]] = {}
+            dates: dict[DrawKey, set[str]] = {}
+            by_date: dict[str, set[DrawKey]] = {}
+            for ticket_id, day, main, stars in rows:
+                key = self._draw_key(main, stars)
+                known.add(key)
+                if day:
+                    dates.setdefault(key, set()).add(day)
+                    by_date.setdefault(day, set()).add(key)
+                elif ticket_id is not None:
+                    missing.setdefault(key, []).append(ticket_id)
+
+            used_dates = set(by_date)
+            if fill_dates and missing:
+                imported: set[DrawKey] = set()
+                for day, main, stars in entries:
+                    key = self._draw_key(main, stars)
+                    imported.add(key)
+                    dates.setdefault(key, set()).add(day)
+                    by_date.setdefault(day, set()).add(key)
+                for key, ids in missing.items():
+                    # Ani dwa terminy dla jednego wyniku, ani dwa wyniki z tej samej daty
+                    # nie pozwalają wiarygodnie przypisać daty do starego kuponu.
+                    if key not in imported or len(dates[key]) != 1:
+                        continue
+                    day = next(iter(dates[key]))
+                    if len(by_date[day]) == 1:
+                        cursor = conn.executemany(
+                            "UPDATE archive SET draw_date = ? WHERE id = ? AND draw_date IS NULL",
+                            [(day, ticket_id) for ticket_id in ids],
+                        )
+                        filled += cursor.rowcount
+
+            # Wypełniaj luki w ID bez ponownego odczytu tabeli dla każdego wiersza.
+            used_ids = {row[0] for row in conn.execute("SELECT id FROM draw_results")}
+            result_id = 1
+            for draw_date, numbers, extra in entries:
+                key = self._draw_key(numbers, extra)
+                if key in known or draw_date in used_dates:
+                    continue
+                while result_id in used_ids:
+                    result_id += 1
+                cursor = conn.execute("""
                     INSERT INTO draw_results (id, game_type, draw_date, numbers, extra_numbers)
                     VALUES (?, ?, ?, ?, ?)
-                """, (result_id, game_type, draw_date, numbers, extra_numbers))
-                return result_id
-        except sqlite3.IntegrityError:
-            return None
+                    ON CONFLICT(game_type, draw_date) DO NOTHING
+                """, (result_id, game_type, draw_date, numbers, extra))
+                if cursor.rowcount:
+                    known.add(key)
+                    added.append(result_id)
+                    result_id += 1
+        return added, filled
+
+    def add_draw_result(self, game_type: str, draw_date: str, numbers: str, extra_numbers: str | None = None) -> int | None:
+        """Zwraca ID lub None, gdy w tej grze istnieje już taki wynik lub wpis z tej daty."""
+        added = self.add_draw_results(game_type, [(draw_date, numbers, extra_numbers)])
+        return added[0] if added else None
 
     def get_draw_results(self, game_type: str | None = None) -> list[DrawResult]:
         """Pobranie zapisanych wyników losowań (opcjonalnie dla jednej gry), od najnowszych"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             if game_type is None:
                 cursor.execute("""
@@ -259,15 +329,18 @@ class LottomatDatabase:
                 WHERE id = ?
             """, (numbers, extra_numbers, record_id))
 
-    def update_actual_result(self, record_id: int, actual_numbers: str, actual_extra_numbers: str | None = None) -> None:
+    def update_actual_result(
+        self, record_id: int, actual_numbers: str, actual_extra_numbers: str | None = None,
+        draw_date: str | None = None,
+    ) -> None:
         """Aktualizacja faktycznego wyniku losowania"""
-        with sqlite3.connect(self.db_name) as conn:
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 UPDATE archive 
-                SET actual_numbers = ?, actual_extra_numbers = ?
+                SET actual_numbers = ?, actual_extra_numbers = ?, draw_date = ?
                 WHERE id = ?
-            """, (actual_numbers, actual_extra_numbers, record_id))
+            """, (actual_numbers, actual_extra_numbers, draw_date, record_id))
 
     def update_prize_amount(self, record_id: int, prize_amount: float, prize_currency: str) -> None:
         """Aktualizacja kwoty wygranej dla rekordu"""
