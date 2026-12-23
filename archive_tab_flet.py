@@ -14,7 +14,7 @@ type EntryFields = dict[str, Any]
 
 
 class ArchiveTabFlet:
-    # Kolory tła rekordów wg pochodzenia kuponu: (jasny, ciemny, akcent, opis)
+    # Kolory tła wg pochodzenia zakładu: (jasny, ciemny, akcent, opis)
     SOURCE_STYLES: dict[str, tuple[str, str, str, str]] = {
         SOURCE_GENERATOR: ("#E0E7FF", "#1b2547", "#6366f1", "Generator losowy"),
         SOURCE_CUSTOM: ("#FEF3C7", "#33290f", "#d97706", "Własne liczby"),
@@ -22,6 +22,7 @@ class ArchiveTabFlet:
     }
     MATCH_HIGHLIGHT_COLOR = "#F59E0B"
     SUCCESS_COLOR = "#15803d"
+    ERROR_COLOR = "#b91c1c"
 
     def __init__(self, page: ft.Page, database: LottomatDatabase):
         self.page = page
@@ -720,17 +721,30 @@ class ArchiveTabFlet:
         
         return ft.Row(controls, spacing=2, wrap=False)
     
+    def source_style(self, source: str) -> tuple[str, str, str]:
+        """Wspólne tło, akcent i opis zakładu w generatorze i archiwum."""
+        light, dark, accent, label = self.SOURCE_STYLES.get(source, self.SOURCE_STYLES[SOURCE_GENERATOR])
+        background = dark if self.page.theme_mode == ft.ThemeMode.DARK else light
+        return background, accent, label
+
+    @staticmethod
+    def _set_cell(rows: list[ft.Control], index: int | None) -> ft.Control | None:
+        """Na kuponie mieszanym każda pozycja zajmuje osobny kolorowy wiersz."""
+        if not rows:
+            return ft.Text(value="-", size=12) if index in (None, 0) else None
+        if index is not None:
+            return rows[index] if index < len(rows) else None
+        return rows[0] if len(rows) == 1 else ft.Column(rows, spacing=3, tight=True)
+
     def _build_sets_display(
         self,
         sets: list[str],
         act_nums: set[str],
-    ) -> ft.Control:
-        """Buduje widget wyświetlający jeden lub wiele zestawów liczb z podświetlonymi trafieniami."""
-        if not sets:
-            return ft.Row([ft.Text(value="-", size=12)])
+    ) -> list[ft.Control]:
+        """Buduje kolejne zestawy liczb z podświetlonymi trafieniami."""
         if len(sets) == 1:
             matches = set(sets[0].split(",")) & act_nums
-            return self.format_numbers_with_highlights(sets[0], matches)
+            return [self.format_numbers_with_highlights(sets[0], matches)]
         rows: list[ft.Control] = []
         for idx, s in enumerate(sets):
             matches = set(s.split(",")) & act_nums
@@ -744,7 +758,7 @@ class ArchiveTabFlet:
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 )
             )
-        return ft.Column(rows, spacing=3, tight=True)
+        return rows
 
     def _build_accuracy_display(
         self,
@@ -753,10 +767,8 @@ class ArchiveTabFlet:
         extra_sets: list[str],
         act_nums: set[str],
         act_extra: set[str],
-    ) -> ft.Control:
-        """Buduje widget trafności dla jednego lub wielu zestawów."""
-        if not main_sets:
-            return ft.Text(value="-", size=12, color="#6b7280")
+    ) -> list[ft.Control]:
+        """Buduje opis trafień dla poszczególnych zakładów."""
 
         def lotto_acc(s: str) -> tuple[str, str]:
             hits = len(set(s.split(",")) & act_nums)
@@ -771,7 +783,7 @@ class ArchiveTabFlet:
 
         if len(main_sets) == 1:
             text, color = lotto_acc(main_sets[0]) if game_type == "Lotto" else euro_acc(0)
-            return ft.Text(value=text, size=12, weight=ft.FontWeight.BOLD, color=color)
+            return [ft.Text(value=text, size=12, weight=ft.FontWeight.BOLD, color=color)]
 
         rows: list[ft.Control] = []
         for idx in range(len(main_sets)):
@@ -785,7 +797,7 @@ class ArchiveTabFlet:
                     spacing=2,
                 )
             )
-        return ft.Column(rows, spacing=3, tight=True)
+        return rows
 
     def _record_has_prize_tier(
         self,
@@ -828,9 +840,10 @@ class ArchiveTabFlet:
             act_nums: set[str] = set(actual_numbers.split(",")) if actual_numbers else set()
             act_extra: set[str] = set(actual_extra_numbers.split(",")) if actual_extra_numbers else set()
 
-            # Wyświetlanie zestawów z podświetleniem trafień
+            sources = self.database.get_set_sources(source, len(main_sets))
+            mixed = len(set(sources)) > 1
             numbers_display = self._build_sets_display(main_sets, act_nums)
-            extra_display = self._build_sets_display(extra_sets, act_extra) if extra_sets else ft.Row([ft.Text(value="-", size=12)])
+            extra_display = self._build_sets_display(extra_sets, act_extra)
 
             # Wynik losowania
             result_display = actual_numbers.replace(",", ", ") if actual_numbers else "-"
@@ -842,7 +855,7 @@ class ArchiveTabFlet:
                     game_type, main_sets, extra_sets, act_nums, act_extra
                 )
             else:
-                accuracy_display: ft.Control = ft.Text(value="-", size=12, color="#6b7280")
+                accuracy_display = []
 
             # Wyświetlanie wygranej
             has_prize_tier = bool(actual_numbers) and self._record_has_prize_tier(
@@ -867,80 +880,73 @@ class ArchiveTabFlet:
             if actual_numbers:
                 date_display += "\n" + (draw_date or "Brak daty losowania")
 
-            # Kolor tła (wg pochodzenia kuponu, osobno dla trybu jasnego/ciemnego) i kolor nazwy gry
-            bg_light, bg_dark, accent_color, _label = self.SOURCE_STYLES.get(
-                source, self.SOURCE_STYLES[SOURCE_GENERATOR]
-            )
-            bg_color = bg_dark if self.page.theme_mode == ft.ThemeMode.DARK else bg_light
             game_color = "#ef4444" if game_type == "Lotto" else "#3b82f6"
-
-            # Wiersz jako Container – wysokość dopasowuje się automatycznie do zawartości
-            row_widget = ft.Container(
-                content=ft.Row(
-                    [
-                        ft.Container(
-                            ft.Text(value=str(record_id), size=12, color="#9ca3af"),
-                            width=32,
-                        ),
-                        ft.Container(
-                            ft.Text(value=game_type, size=12, weight=ft.FontWeight.BOLD, color=game_color),
-                            width=95,
-                        ),
-                        ft.Container(numbers_display, expand=3),
-                        ft.Container(extra_display, expand=2),
-                        ft.Container(ft.Text(value=result_display, size=12), expand=2),
-                        ft.Container(ft.Text(value=result_extra_display, size=12), expand=1),
-                        ft.Container(accuracy_display, expand=2),
-                        ft.Container(prize_display, expand=1),
-                        ft.Container(ft.Text(value=date_display, size=11, color="#6b7280"), width=125),
-                        ft.Container(
-                            ft.Row(
-                                [
-                                    ft.IconButton(
-                                        icon=ft.Icons.EDIT_OUTLINED,
-                                        icon_color="#6366f1",
-                                        tooltip="Edytuj wpisane liczby",
-                                        data={"id": record_id, "type": game_type, "numbers": numbers, "extra_numbers": extra_numbers},
-                                        on_click=self.handle_edit_numbers,
-                                    ),
-                                    ft.IconButton(
-                                        icon=ft.Icons.ADD_CIRCLE_OUTLINE,
-                                        icon_color="#1d4ed8",
-                                        tooltip="Edytuj wynik i datę losowania" if actual_numbers else "Dodaj wynik",
-                                        data={"id": record_id, "type": game_type, "actual": actual_numbers,
-                                              "stars": actual_extra_numbers, "draw_date": draw_date},
-                                        on_click=self.handle_add_result,
-                                    ),
-                                    ft.IconButton(
-                                        icon=ft.Icons.ATTACH_MONEY,
-                                        icon_color="#15803d",
-                                        tooltip="Wpisz kwotę wygranej",
-                                        data={"id": record_id, "type": game_type},
-                                        on_click=self.handle_add_prize,
-                                        visible=has_prize_tier,
-                                    ),
-                                    ft.IconButton(
-                                        icon=ft.Icons.DELETE_OUTLINE,
-                                        icon_color="#b91c1c",
-                                        tooltip="Usuń",
-                                        data=record_id,
-                                        on_click=self.handle_delete,
-                                    ),
-                                ],
-                                spacing=0,
-                            ),
-                            width=140,
-                        ),
-                    ],
-                    spacing=8,
-                    vertical_alignment=ft.CrossAxisAlignment.START,
-                ),
-                bgcolor=bg_color,
-                border=ft.Border.only(left=ft.BorderSide(4, accent_color)),
-                border_radius=6,
-                padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            actions = ft.Row(
+                [
+                    ft.IconButton(
+                        icon=ft.Icons.EDIT_OUTLINED,
+                        icon_color="#6366f1",
+                        tooltip="Edytuj wpisane liczby",
+                        data={"id": record_id, "type": game_type, "numbers": numbers,
+                              "extra_numbers": extra_numbers, "sources": sources},
+                        on_click=self.handle_edit_numbers,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.ADD_CIRCLE_OUTLINE,
+                        icon_color="#1d4ed8",
+                        tooltip="Edytuj wynik i datę losowania" if actual_numbers else "Dodaj wynik",
+                        data={"id": record_id, "type": game_type, "actual": actual_numbers,
+                              "stars": actual_extra_numbers, "draw_date": draw_date},
+                        on_click=self.handle_add_result,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.ATTACH_MONEY,
+                        icon_color="#15803d",
+                        tooltip="Wpisz kwotę wygranej",
+                        data={"id": record_id, "type": game_type},
+                        on_click=self.handle_add_prize,
+                        visible=has_prize_tier,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.DELETE_OUTLINE,
+                        icon_color="#b91c1c",
+                        tooltip="Usuń",
+                        data=record_id,
+                        on_click=self.handle_delete,
+                    ),
+                ],
+                spacing=0,
             )
-            self.records_list.controls.append(row_widget)  # type: ignore
+
+            # Jeden kupon ma wspólne ID, wynik, wygraną i przyciski akcji.
+            rows: list[ft.Control] = []
+            row_sources = sources if mixed else [source]
+            for i, row_source in enumerate(row_sources):
+                first = i == 0
+                index = i if mixed else None
+                background, accent, label = self.source_style(row_source)
+                game = ft.Text(game_type, size=12, weight=ft.FontWeight.BOLD, color=game_color) if first else None
+                rows.append(ft.Container(
+                    content=ft.Row([
+                        ft.Container(ft.Text(str(record_id), size=12, color="#9ca3af") if first else None, width=32),
+                        ft.Container(game, width=95),
+                        ft.Container(self._set_cell(numbers_display, index), expand=3, tooltip=label),
+                        ft.Container(self._set_cell(extra_display, index), expand=2),
+                        ft.Container(ft.Text(result_display, size=12) if first else None, expand=2),
+                        ft.Container(ft.Text(result_extra_display, size=12) if first else None, expand=1),
+                        ft.Container(self._set_cell(accuracy_display, index), expand=2),
+                        ft.Container(prize_display if first else None, expand=1),
+                        ft.Container(ft.Text(date_display, size=11, color="#6b7280") if first else None, width=125),
+                        ft.Container(actions if first else None, width=140),
+                    ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.START),
+                    bgcolor=background,
+                    border=ft.Border.only(left=ft.BorderSide(4, accent)),
+                    border_radius=ft.BorderRadius.vertical(
+                        top=6 if first else 0, bottom=6 if i == len(row_sources) - 1 else 0,
+                    ),
+                    padding=ft.Padding.symmetric(horizontal=10, vertical=5 if mixed else 8),
+                ))
+            self.records_list.controls.append(ft.Column(rows, spacing=0, tight=True) if mixed else rows[0])
 
         # Aktualizuj statystyki
         self.stats_text.value = f"Rekordów w archiwum: {len(records)}"
@@ -960,7 +966,9 @@ class ArchiveTabFlet:
     def handle_edit_numbers(self, e: Any) -> None:  # type: ignore
         """Handler dla przycisku edycji wpisanych liczb kuponu"""
         data = e.control.data
-        self.edit_ticket_numbers_dialog(data["id"], data["type"], data["numbers"], data["extra_numbers"])
+        self.edit_ticket_numbers_dialog(
+            data["id"], data["type"], data["numbers"], data["extra_numbers"], data["sources"]
+        )
     
     def handle_delete(self, e: Any) -> None:  # type: ignore
         """Handler dla przycisku usuń"""
@@ -1487,7 +1495,7 @@ class ArchiveTabFlet:
         self.page.update()  # type: ignore
 
     def edit_ticket_numbers_dialog(
-        self, record_id: int, game_type: str, numbers: str, extra_numbers: str | None
+        self, record_id: int, game_type: str, numbers: str, extra_numbers: str | None, sources: list[str],
     ) -> None:
         """Dialog do poprawiania błędnie wpisanych liczb kuponu (wszystkie zestawy rekordu)"""
         is_euro = game_type == "Eurojackpot"
@@ -1497,7 +1505,9 @@ class ArchiveTabFlet:
         entries: list[EntryFields] = []
         entries_column = ft.Column(spacing=8, tight=True, scroll=ft.ScrollMode.AUTO)
 
-        def make_entry_row(idx: int, main_val: str = "", extra_val: str = "") -> None:
+        def make_entry_row(
+            idx: int, main_val: str = "", extra_val: str = "", source: str = SOURCE_CUSTOM,
+        ) -> None:
             main_f = ft.TextField(
                 label=f"Zestaw {idx + 1} – " + ("główne (5 z 1-50)" if is_euro else "Lotto (6 z 1-49)"),
                 hint_text="np. 1 12 23 34 45" if is_euro else "np. 1 12 23 34 45 49",
@@ -1512,7 +1522,7 @@ class ArchiveTabFlet:
                     value=" ".join(extra_val.split(",")) if extra_val else "",
                     width=130,
                 )
-            entry: EntryFields = {"main": main_f, "extra": extra_f}
+            entry: EntryFields = {"main": main_f, "extra": extra_f, "source": source}
             entries.append(entry)
 
             def on_delete(ev: Any, ent: EntryFields = entry) -> None:  # type: ignore
@@ -1534,7 +1544,11 @@ class ArchiveTabFlet:
                 icon_size=16,
                 tooltip="Usuń zestaw",
             )
-            row_controls: list[ft.Control] = [main_f]
+            _, accent, label = self.source_style(source)
+            row_controls: list[ft.Control] = [
+                ft.Container(width=6, height=42, bgcolor=accent, border_radius=3, tooltip=label),
+                main_f,
+            ]
             if extra_f:
                 row_controls.append(extra_f)
             row_controls.append(del_btn)
@@ -1551,74 +1565,42 @@ class ArchiveTabFlet:
 
         # Wypełnienie istniejącymi zestawami rekordu
         for i, s in enumerate(main_sets):
-            make_entry_row(i, s, extra_sets[i] if i < len(extra_sets) else "")
+            make_entry_row(i, s, extra_sets[i] if i < len(extra_sets) else "", sources[i])
 
-        def save_edit(ev: Any) -> None:  # type: ignore
-            try:
-                main_sets_list: list[list[int]] = []
-                star_sets_list: list[list[int]] = []
-
-                for i, ent in enumerate(entries):
-                    main_text = (ent["main"].value or "").strip()
-                    if not main_text:
-                        continue
-                    main_nums = [int(x) for x in main_text.split()]
-
-                    if game_type == "Lotto":
-                        if len(main_nums) != 6:
-                            self.show_snackbar(f"Zestaw {i + 1}: Lotto wymaga dokładnie 6 liczb!", "#b91c1c")
-                            return
-                        if any(n < 1 or n > 49 for n in main_nums):
-                            self.show_snackbar(f"Zestaw {i + 1}: liczby muszą być z zakresu 1-49!", "#b91c1c")
-                            return
-                        if len(set(main_nums)) != 6:
-                            self.show_snackbar(f"Zestaw {i + 1}: liczby nie mogą się powtarzać!", "#b91c1c")
-                            return
-                        main_sets_list.append(sorted(main_nums))
-                    else:  # Eurojackpot
-                        if len(main_nums) != 5:
-                            self.show_snackbar(f"Zestaw {i + 1}: Eurojackpot wymaga 5 liczb głównych!", "#b91c1c")
-                            return
-                        if any(n < 1 or n > 50 for n in main_nums):
-                            self.show_snackbar(f"Zestaw {i + 1}: liczby główne muszą być z zakresu 1-50!", "#b91c1c")
-                            return
-                        if len(set(main_nums)) != 5:
-                            self.show_snackbar(f"Zestaw {i + 1}: liczby główne nie mogą się powtarzać!", "#b91c1c")
-                            return
-                        extra_text = (ent["extra"].value or "").strip() if ent["extra"] else ""
-                        if not extra_text:
-                            self.show_snackbar(f"Zestaw {i + 1}: wprowadź gwiazdy!", "#b91c1c")
-                            return
-                        extra_nums = [int(x) for x in extra_text.split()]
-                        if len(extra_nums) != 2:
-                            self.show_snackbar(f"Zestaw {i + 1}: Eurojackpot wymaga dokładnie 2 gwiazd!", "#b91c1c")
-                            return
-                        if any(n < 1 or n > 12 for n in extra_nums):
-                            self.show_snackbar(f"Zestaw {i + 1}: gwiazdy muszą być z zakresu 1-12!", "#b91c1c")
-                            return
-                        if len(set(extra_nums)) != 2:
-                            self.show_snackbar(f"Zestaw {i + 1}: gwiazdy nie mogą się powtarzać!", "#b91c1c")
-                            return
-                        main_sets_list.append(sorted(main_nums))
-                        star_sets_list.append(sorted(extra_nums))
-
-                if not main_sets_list:
-                    self.show_snackbar("Wprowadź przynajmniej jeden zestaw liczb!", "#b91c1c")
+        def save_edit(ev: ft.Event[ft.Button]) -> None:
+            main_sets_list: list[str] = []
+            star_sets_list: list[str] = []
+            kept_sources: list[str] = []
+            for i, ent in enumerate(entries):
+                main_text = (ent["main"].value or "").strip()
+                if not main_text:
+                    continue
+                extra_text = (ent["extra"].value or "") if ent["extra"] else ""
+                try:
+                    main, stars = parse_draw_numbers(game_type, main_text, extra_text)
+                except ValueError as ex:
+                    self.show_snackbar(f"Zestaw {i + 1}: {ex}", self.ERROR_COLOR)
                     return
+                main_sets_list.append(main)
+                if stars:
+                    star_sets_list.append(stars)
+                kept_sources.append(ent["source"])
 
-                new_numbers = "|".join(",".join(str(n) for n in s) for s in main_sets_list)
-                new_extra = "|".join(",".join(str(n) for n in s) for s in star_sets_list) if star_sets_list else None
-                self.database.update_ticket_numbers(record_id, new_numbers, new_extra)
+            if not main_sets_list:
+                self.show_snackbar("Wprowadź przynajmniej jeden zestaw liczb!", self.ERROR_COLOR)
+                return
 
-                self.refresh_archive()
-                dialog.open = False
-                self.page.update()  # type: ignore
-                self.show_snackbar("Wpisane liczby poprawione!", "#15803d")
-
-            except ValueError:
-                self.show_snackbar("Wprowadź poprawne liczby całkowite oddzielone spacjami!", "#b91c1c")
-            except Exception as ex:
-                self.show_snackbar(f"Błąd: {ex}", "#b91c1c")
+            try:
+                self.database.update_ticket_numbers(
+                    record_id, "|".join(main_sets_list), "|".join(star_sets_list) or None, sources=kept_sources,
+                )
+            except (sqlite3.Error, ValueError):
+                logging.exception("Błąd zapisu kuponu %s", record_id)
+                self.show_snackbar("Nie udało się zapisać kuponu.", self.ERROR_COLOR)
+                return
+            dialog.open = False
+            self.refresh_archive()
+            self.show_snackbar("Wpisane liczby poprawione!", self.SUCCESS_COLOR)
 
         def cancel_dialog(ev: Any) -> None:  # type: ignore
             dialog.open = False
@@ -1798,7 +1780,7 @@ class ArchiveTabFlet:
         )
     
     def _build_source_legend(self) -> list[ft.Control]:
-        """Legenda kolorów tła wierszy (kolor akcentu + opis pochodzenia kuponu)"""
+        """Legenda kolorów tła wierszy (kolor akcentu + opis pochodzenia zakładu)"""
         return [
             ft.Row(
                 [

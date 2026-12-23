@@ -1,12 +1,12 @@
-"""Walidacja wyników losowań wpisywanych ręcznie i wczytywanych z pliku."""
+"""Walidacja liczb na kuponach oraz wyników losowań."""
 from datetime import date, datetime
 
 
 type DrawEntry = tuple[str, str, str | None]  # data ISO, liczby główne, gwiazdy
 
 
-def _parse_group(text: str, count: int, max_value: int, label: str) -> str:
-    """Sprawdza jedną pulę liczb i zwraca je w formacie używanym w bazie."""
+def _parse_group(text: str, count: int, max_value: int, label: str) -> list[int]:
+    """Sprawdza i porządkuje jedną pulę liczb."""
     try:
         nums = [int(x) for x in text.replace(",", " ").split()]
     except ValueError:
@@ -17,13 +17,18 @@ def _parse_group(text: str, count: int, max_value: int, label: str) -> str:
         raise ValueError(f"{label}: liczby muszą być z zakresu 1-{max_value}!")
     if len(set(nums)) != count:
         raise ValueError(f"{label}: liczby nie mogą się powtarzać!")
-    return ",".join(str(n) for n in sorted(nums))
+    return sorted(nums)
+
+
+def parse_bet_numbers(game: str, main: str, extra: str) -> tuple[list[int], list[int]]:
+    if game == "Lotto":
+        return _parse_group(main, 6, 49, "Liczby"), []
+    return _parse_group(main, 5, 50, "Liczby główne"), _parse_group(extra, 2, 12, "Gwiazdy")
 
 
 def parse_draw_numbers(game: str, main: str, extra: str) -> tuple[str, str | None]:
-    if game == "Lotto":
-        return _parse_group(main, 6, 49, "Liczby"), None
-    return _parse_group(main, 5, 50, "Liczby główne"), _parse_group(extra, 2, 12, "Gwiazdy")
+    numbers, stars = parse_bet_numbers(game, main, extra)
+    return ",".join(map(str, numbers)), ",".join(map(str, stars)) or None
 
 
 def parse_lotto_file(text: str) -> tuple[list[DrawEntry], int]:

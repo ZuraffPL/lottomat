@@ -2,21 +2,33 @@ import asyncio
 import logging
 import sqlite3
 import subprocess
+from pathlib import Path
 import flet as ft  # type: ignore
 import random
 from database import LottomatDatabase, SOURCE_GENERATOR, SOURCE_STATISTICAL
 from archive_tab_flet import ArchiveTabFlet
 from statistical_generator import StatisticalGenerator
 from generator_controls import GeneratorControls
+from help_dialog import HelpDialog
+from ticket import Ticket
 from typing import Any
 
-VERSION = "2.0"
+VERSION = "2.1"
 
 
 class LottomatApp:
+    ERROR_COLOR = "#b91c1c"
+    NAV_ICON_COLOR = "#6366f1"
+    SPLASH_BACKGROUND = "#160D25"
+    SPLASH_TEXT = "#E8DEF4"
+    SPLASH_FOOTER = "#C4B5D9"
+    SPLASH_MINT = "#70F4CA"
+    SPLASH_TRACK = "#36FFFFFF"
+
     def __init__(self, page: ft.Page):  # type: ignore
         self.page = page
         self.page.title = f"Lottomat v{VERSION} - Generator liczb losowych"
+        self.page.window.icon = str(Path(__file__).resolve().parent / "assets" / "lottomat.ico")
         self.page.window_width = 1600  # type: ignore
         self.page.window_height = 1400  # type: ignore
         self.page.window_min_width = 1300  # type: ignore
@@ -47,20 +59,16 @@ class LottomatApp:
         self.euro_main_numbers: list[int] = []
         self.euro_star_numbers: list[int] = []
 
-        # Pochodzenie bieżących liczb i kuponu (bazowy generator / generator ze statystyk)
+        # Pochodzenie bieżących liczb przed dodaniem do kuponu
         self.lotto_source = SOURCE_GENERATOR
         self.euro_source = SOURCE_GENERATOR
-        self.lotto_pending_source: str | None = None
-        self.euro_pending_source: str | None = None
         self.lotto_source_text = ft.Text("", size=12, color=self.stat_color, weight=ft.FontWeight.BOLD)
         self.euro_source_text = ft.Text("", size=12, color=self.stat_color, weight=ft.FontWeight.BOLD)
 
-        # Pending sets (bufor kuponu – wiele zestawów przed archiwizacją)
-        self.lotto_pending_sets: list[list[int]] = []
-        # Każdy element: (main_numbers, star_numbers)
-        self.euro_pending_sets: list[tuple[list[int], list[int]]] = []
+        self.lotto_ticket = Ticket("Lotto")
+        self.euro_ticket = Ticket("Eurojackpot")
 
-        # Kontenery i teksty dla pending sets
+        # Podgląd zakładów przed archiwizacją
         self.lotto_pending_container = ft.Column(spacing=4)
         self.lotto_pending_count_text = ft.Text("Zestawy w kuponie: 0/10", size=12, color="#6b7280")
         self.euro_pending_container = ft.Column(spacing=4)
@@ -141,7 +149,8 @@ class LottomatApp:
     def generate_lotto_statistical(self, e: Any) -> None:  # type: ignore
         """Generowanie liczb Lotto na podstawie statystyk wyników losowań z bazy"""
         try:
-            numbers = self.stat_generator.generate_lotto(self.lotto_pending_sets)
+            pending = [main for main, _, _ in self.lotto_ticket.bets]
+            numbers = self.stat_generator.generate_lotto(pending)
         except sqlite3.Error:
             logging.exception("Błąd odczytu historii Lotto")
             self.show_snackbar("Nie udało się odczytać wyników Lotto.", self.lotto_color)
@@ -162,7 +171,8 @@ class LottomatApp:
     def generate_eurojackpot_statistical(self, e: Any) -> None:  # type: ignore
         """Generowanie liczb Eurojackpot na podstawie statystyk wyników losowań z bazy"""
         try:
-            result = self.stat_generator.generate_eurojackpot(self.euro_pending_sets)
+            pending = [(main, stars) for main, stars, _ in self.euro_ticket.bets]
+            result = self.stat_generator.generate_eurojackpot(pending)
         except sqlite3.Error:
             logging.exception("Błąd odczytu historii Eurojackpot")
             self.show_snackbar("Nie udało się odczytać wyników Eurojackpot.", self.lotto_color)
@@ -202,178 +212,147 @@ class LottomatApp:
         self._copy_to_clipboard(text)
         self.show_snackbar("Liczby Eurojackpot skopiowane do schowka! ✓", "#15803d")
     
-    def _refresh_lotto_pending_display(self) -> None:
-        """Odświeża widok zestawów oczekujących w kuponie Lotto"""
-        self.lotto_pending_container.controls.clear()
-        for i, numbers in enumerate(self.lotto_pending_sets):
-            balls: list[ft.Control] = [
-                ft.Container(
-                    content=ft.Text(str(n), size=11, weight=ft.FontWeight.BOLD, color="white"),
-                    bgcolor=self.lotto_color,
-                    width=30, height=30, border_radius=15,
-                    alignment=ft.alignment.Alignment.CENTER,
-                )
-                for n in numbers
-            ]
-
-            def make_remove_lotto(idx: int):
-                def on_remove(e: Any) -> None:  # type: ignore
-                    self.lotto_pending_sets.pop(idx)
-                    self._refresh_lotto_pending_display()
-                    self.page.update()  # type: ignore
-                return on_remove
-
-            row: ft.Control = ft.Row(
-                [
-                    ft.Text(f"{i + 1}.", size=11, color="#6b7280", width=18),
-                    *balls,
-                    ft.IconButton(
-                        icon=ft.Icons.CLOSE,
-                        icon_size=14,
-                        icon_color="#9ca3af",
-                        on_click=make_remove_lotto(i),
-                        tooltip="Usuń zestaw",
-                    ),
-                ],
-                spacing=4,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
-            self.lotto_pending_container.controls.append(row)
-        count = len(self.lotto_pending_sets)
-        if count == 0:
-            self.lotto_pending_source = None
-        self.lotto_pending_count_text.value = f"Zestawy w kuponie: {count}/10{self._source_suffix(self.lotto_pending_source)}"
-
     @staticmethod
-    def _source_suffix(source: str | None) -> str:
-        return " · 📊 ze statystyk" if source == SOURCE_STATISTICAL else ""
+    def _pending_ball(number: int, color: str) -> ft.Container:
+        return ft.Container(
+            content=ft.Text(str(number), size=11, weight=ft.FontWeight.BOLD, color="white"),
+            bgcolor=color, width=30, height=30, border_radius=15,
+            alignment=ft.alignment.Alignment.CENTER,
+        )
 
-    def _add_to_lotto_pending(self, e: Any) -> None:  # type: ignore
-        """Dodaje bieżący zestaw Lotto do kuponu"""
+    def _remove_pending(self, event: ft.Event[ft.IconButton]) -> None:
+        ticket, index = event.control.data
+        ticket.bets.pop(index)
+        self._refresh_pending(ticket)
+        self.page.update()
+
+    def _refresh_pending(self, ticket: Ticket) -> None:
+        if ticket.game == "Lotto":
+            container, counter = self.lotto_pending_container, self.lotto_pending_count_text
+            color = self.lotto_color
+        else:
+            container, counter = self.euro_pending_container, self.euro_pending_count_text
+            color = self.euro_color
+
+        container.controls.clear()
+        for i, (main, stars, source) in enumerate(ticket.bets):
+            background, accent, label = self.archive_view.source_style(source)
+            cells: list[ft.Control] = [
+                ft.Text(f"{i + 1}.", size=11, width=18),
+                *(self._pending_ball(n, color) for n in main),
+            ]
+            if stars:
+                cells.append(ft.Text("|", size=12))
+                cells.extend(self._pending_ball(n, self.star_color) for n in stars)
+            cells.extend([
+                ft.Text(label, size=11, expand=True, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
+                ft.IconButton(
+                    icon=ft.Icons.CLOSE, icon_size=14, tooltip="Usuń zestaw",
+                    data=(ticket, i), on_click=self._remove_pending,
+                ),
+            ])
+            container.controls.append(ft.Container(
+                content=ft.Row(cells, spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                bgcolor=background, border=ft.Border.only(left=ft.BorderSide(4, accent)),
+                border_radius=6, padding=ft.Padding.symmetric(horizontal=6), tooltip=label,
+            ))
+        counter.value = f"Zestawy w kuponie: {len(ticket.bets)}/{ticket.MAX_BETS}"
+
+    def _custom_bet_button(self, ticket: Ticket) -> ft.OutlinedButton:
+        return ft.OutlinedButton(
+            content="✏️ Własne liczby", on_click=lambda: self._show_custom_bet(ticket),
+            tooltip=f"Dodaj własny zestaw do kuponu {ticket.game}",
+            style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=16, vertical=12)),
+        )
+
+    def _show_custom_bet(self, ticket: Ticket) -> None:
+        is_euro = ticket.game == "Eurojackpot"
+        main = ft.TextField(
+            label="Liczby główne (5 z 1–50)" if is_euro else "Liczby Lotto (6 z 1–49)",
+            hint_text="np. 1 12 23 34 45" if is_euro else "np. 1 12 23 34 45 49",
+            autofocus=True, width=380,
+        )
+        stars = ft.TextField(label="Gwiazdy (2 z 1–12)", hint_text="np. 3 7", visible=is_euro, width=380)
+        error = ft.Text(visible=False, color=ft.Colors.ERROR)
+
+        def add() -> None:
+            try:
+                ticket.add_custom(main.value or "", stars.value or "")
+            except ValueError as ex:
+                error.value = str(ex)
+                error.visible = True
+                self.page.update()
+                return
+            self.page.pop_dialog()
+            self._refresh_pending(ticket)
+            self.page.update()
+
+        self.page.show_dialog(ft.AlertDialog(
+            modal=True, title=ft.Text(f"Własne liczby – {ticket.game}"),
+            content=ft.Column([main, stars, error], tight=True, spacing=14),
+            actions=[
+                ft.TextButton(content="Anuluj", on_click=lambda: self.page.pop_dialog()),
+                ft.Button(content="Dodaj do kuponu", on_click=add),
+            ],
+        ))
+
+    def _add_to_lotto_pending(self, e: ft.Event[ft.OutlinedButton]) -> None:
         if not self.lotto_numbers:
-            self.show_snackbar("Najpierw wygeneruj liczby!", "#b91c1c")
+            self.show_snackbar("Najpierw wygeneruj liczby!", self.ERROR_COLOR)
             return
-        if len(self.lotto_pending_sets) >= 10:
-            self.show_snackbar("Maksymalnie 10 zestawów w kuponie!", "#b91c1c")
+        try:
+            self.lotto_ticket.add(self.lotto_numbers, [], self.lotto_source)
+        except ValueError as ex:
+            self.show_snackbar(str(ex), self.lotto_color)
             return
-        if self.lotto_pending_sets and self.lotto_pending_source != self.lotto_source:
-            self.show_snackbar("Kupon nie może mieszać zestawów z różnych generatorów – zarchiwizuj go lub wyczyść!", "#b91c1c")
-            return
-        if self.lotto_numbers in self.lotto_pending_sets:
-            self.show_snackbar("Ten zestaw już jest na kuponie.", self.lotto_color)
-            return
-        self.lotto_pending_sets.append(self.lotto_numbers[:])
-        self.lotto_pending_source = self.lotto_source
-        self._refresh_lotto_pending_display()
+        self._refresh_pending(self.lotto_ticket)
         self.lotto_numbers = []
         self.lotto_source_text.value = ""
         self.lotto_balls_container.controls.clear()
-        self.page.update()  # type: ignore
+        self.page.update()
 
-    def _clear_lotto_pending(self, e: Any) -> None:  # type: ignore
-        """Czyści kupon Lotto"""
-        self.lotto_pending_sets.clear()
-        self._refresh_lotto_pending_display()
-        self.page.update()  # type: ignore
-
-    def _refresh_euro_pending_display(self) -> None:
-        """Odświeża widok zestawów oczekujących w kuponie Eurojackpot"""
-        self.euro_pending_container.controls.clear()
-        for i, (main_nums, star_nums) in enumerate(self.euro_pending_sets):
-            main_balls: list[ft.Control] = [
-                ft.Container(
-                    content=ft.Text(str(n), size=11, weight=ft.FontWeight.BOLD, color="white"),
-                    bgcolor=self.euro_color,
-                    width=30, height=30, border_radius=15,
-                    alignment=ft.alignment.Alignment.CENTER,
-                )
-                for n in main_nums
-            ]
-            star_balls: list[ft.Control] = [
-                ft.Container(
-                    content=ft.Text(str(n), size=11, weight=ft.FontWeight.BOLD, color="white"),
-                    bgcolor=self.star_color,
-                    width=30, height=30, border_radius=15,
-                    alignment=ft.alignment.Alignment.CENTER,
-                )
-                for n in star_nums
-            ]
-
-            def make_remove_euro(idx: int):
-                def on_remove(e: Any) -> None:  # type: ignore
-                    self.euro_pending_sets.pop(idx)
-                    self._refresh_euro_pending_display()
-                    self.page.update()  # type: ignore
-                return on_remove
-
-            row: ft.Control = ft.Row(
-                [
-                    ft.Text(f"{i + 1}.", size=11, color="#6b7280", width=18),
-                    *main_balls,
-                    ft.Text("|", size=12, color="#9ca3af"),
-                    *star_balls,
-                    ft.IconButton(
-                        icon=ft.Icons.CLOSE,
-                        icon_size=14,
-                        icon_color="#9ca3af",
-                        on_click=make_remove_euro(i),
-                        tooltip="Usuń zestaw",
-                    ),
-                ],
-                spacing=4,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
-            self.euro_pending_container.controls.append(row)
-        count = len(self.euro_pending_sets)
-        if count == 0:
-            self.euro_pending_source = None
-        self.euro_pending_count_text.value = f"Zestawy w kuponie: {count}/10{self._source_suffix(self.euro_pending_source)}"
-
-    def _add_to_euro_pending(self, e: Any) -> None:  # type: ignore
-        """Dodaje bieżący zestaw Eurojackpot do kuponu"""
+    def _add_to_euro_pending(self, e: ft.Event[ft.OutlinedButton]) -> None:
         if not self.euro_main_numbers or not self.euro_star_numbers:
-            self.show_snackbar("Najpierw wygeneruj liczby!", "#b91c1c")
+            self.show_snackbar("Najpierw wygeneruj liczby!", self.ERROR_COLOR)
             return
-        if len(self.euro_pending_sets) >= 10:
-            self.show_snackbar("Maksymalnie 10 zestawów w kuponie!", "#b91c1c")
+        try:
+            self.euro_ticket.add(self.euro_main_numbers, self.euro_star_numbers, self.euro_source)
+        except ValueError as ex:
+            self.show_snackbar(str(ex), self.lotto_color)
             return
-        if self.euro_pending_sets and self.euro_pending_source != self.euro_source:
-            self.show_snackbar("Kupon nie może mieszać zestawów z różnych generatorów – zarchiwizuj go lub wyczyść!", "#b91c1c")
-            return
-        if (self.euro_main_numbers, self.euro_star_numbers) in self.euro_pending_sets:
-            self.show_snackbar("Ten zestaw już jest na kuponie.", self.lotto_color)
-            return
-        self.euro_pending_sets.append((self.euro_main_numbers[:], self.euro_star_numbers[:]))
-        self.euro_pending_source = self.euro_source
-        self._refresh_euro_pending_display()
+        self._refresh_pending(self.euro_ticket)
         self.euro_main_numbers = []
         self.euro_star_numbers = []
         self.euro_source_text.value = ""
         self.euro_main_balls_container.controls.clear()
         self.euro_star_balls_container.controls.clear()
-        self.page.update()  # type: ignore
+        self.page.update()
 
-    def _clear_euro_pending(self, e: Any) -> None:  # type: ignore
-        """Czyści kupon Eurojackpot"""
-        self.euro_pending_sets.clear()
-        self._refresh_euro_pending_display()
-        self.page.update()  # type: ignore
+    def _clear_pending(self, ticket: Ticket) -> None:
+        ticket.bets.clear()
+        self._refresh_pending(ticket)
+        self.page.update()
 
     def archive_lotto(self, e: Any) -> None:  # type: ignore
         """Archiwizuje kupon Lotto (wszystkie zestawy z kuponu lub bieżący)"""
-        if self.lotto_pending_sets:
-            sets_to_save = self.lotto_pending_sets[:]
-            source = self.lotto_pending_source or SOURCE_GENERATOR
+        if self.lotto_ticket.bets:
+            sets_to_save = [main for main, _, _ in self.lotto_ticket.bets]
+            sources = [source for _, _, source in self.lotto_ticket.bets]
         elif self.lotto_numbers:
             sets_to_save = [self.lotto_numbers[:]]
-            source = self.lotto_source
+            sources = [self.lotto_source]
         else:
             self.show_snackbar("Najpierw wygeneruj lub dodaj liczby do kuponu!", "#b91c1c")
             return
 
-        self.database.add_lotto_record(sets_to_save, source=source)
-        self.lotto_pending_sets.clear()
-        self._refresh_lotto_pending_display()
+        try:
+            self.database.add_lotto_record(sets_to_save, source=sources)
+        except (sqlite3.Error, ValueError):
+            logging.exception("Błąd zapisu kuponu Lotto")
+            self.show_snackbar("Nie udało się zapisać kuponu Lotto.", self.ERROR_COLOR)
+            return
+        self.lotto_ticket.bets.clear()
+        self._refresh_pending(self.lotto_ticket)
         self.lotto_numbers = []
         self.lotto_source_text.value = ""
         self.lotto_balls_container.controls.clear()
@@ -381,25 +360,29 @@ class LottomatApp:
         label = f"{n} zestawy" if n in (2, 3, 4) else (f"{n} zestawów" if n > 4 else "1 zestaw")
         self.show_snackbar(f"Kupon Lotto ({label}) dodany do archiwum! 💾", "#1d4ed8")
         self.archive_view.refresh_archive()
-        self.page.update()  # type: ignore
 
     def archive_eurojackpot(self, e: Any) -> None:  # type: ignore
         """Archiwizuje kupon Eurojackpot (wszystkie zestawy z kuponu lub bieżący)"""
-        if self.euro_pending_sets:
-            main_sets = [m for m, _ in self.euro_pending_sets]
-            star_sets = [s for _, s in self.euro_pending_sets]
-            source = self.euro_pending_source or SOURCE_GENERATOR
+        if self.euro_ticket.bets:
+            main_sets = [main for main, _, _ in self.euro_ticket.bets]
+            star_sets = [stars for _, stars, _ in self.euro_ticket.bets]
+            sources = [source for _, _, source in self.euro_ticket.bets]
         elif self.euro_main_numbers and self.euro_star_numbers:
             main_sets = [self.euro_main_numbers[:]]
             star_sets = [self.euro_star_numbers[:]]
-            source = self.euro_source
+            sources = [self.euro_source]
         else:
             self.show_snackbar("Najpierw wygeneruj lub dodaj liczby do kuponu!", "#b91c1c")
             return
 
-        self.database.add_eurojackpot_record(main_sets, star_sets, source=source)
-        self.euro_pending_sets.clear()
-        self._refresh_euro_pending_display()
+        try:
+            self.database.add_eurojackpot_record(main_sets, star_sets, source=sources)
+        except (sqlite3.Error, ValueError):
+            logging.exception("Błąd zapisu kuponu Eurojackpot")
+            self.show_snackbar("Nie udało się zapisać kuponu Eurojackpot.", self.ERROR_COLOR)
+            return
+        self.euro_ticket.bets.clear()
+        self._refresh_pending(self.euro_ticket)
         self.euro_main_numbers = []
         self.euro_star_numbers = []
         self.euro_source_text.value = ""
@@ -409,7 +392,6 @@ class LottomatApp:
         label = f"{n} zestawy" if n in (2, 3, 4) else (f"{n} zestawów" if n > 4 else "1 zestaw")
         self.show_snackbar(f"Kupon Eurojackpot ({label}) dodany do archiwum! 💾", "#1d4ed8")
         self.archive_view.refresh_archive()
-        self.page.update()  # type: ignore
     
     def show_snackbar(self, message: str, color: str) -> None:
         """Pokazanie komunikatu snackbar"""
@@ -497,7 +479,9 @@ class LottomatApp:
                                     padding=ft.Padding.symmetric(horizontal=20, vertical=12),
                                 ),
                             ),
+                            self._custom_bet_button(self.lotto_ticket),
                         ],
+                        wrap=True,
                         spacing=10,
                         alignment=ft.MainAxisAlignment.CENTER,
                     ),
@@ -512,7 +496,7 @@ class LottomatApp:
                                         self.lotto_pending_count_text,
                                         ft.TextButton(
                                             "Czyść kupon",
-                                            on_click=self._clear_lotto_pending,
+                                            on_click=lambda: self._clear_pending(self.lotto_ticket),
                                             style=ft.ButtonStyle(color="#9ca3af"),
                                         ),
                                     ],
@@ -647,7 +631,9 @@ class LottomatApp:
                                     padding=ft.Padding.symmetric(horizontal=20, vertical=12),
                                 ),
                             ),
+                            self._custom_bet_button(self.euro_ticket),
                         ],
+                        wrap=True,
                         spacing=10,
                         alignment=ft.MainAxisAlignment.CENTER,
                     ),
@@ -662,7 +648,7 @@ class LottomatApp:
                                         self.euro_pending_count_text,
                                         ft.TextButton(
                                             "Czyść kupon",
-                                            on_click=self._clear_euro_pending,
+                                            on_click=lambda: self._clear_pending(self.euro_ticket),
                                             style=ft.ButtonStyle(color="#9ca3af"),
                                         ),
                                     ],
@@ -705,30 +691,33 @@ class LottomatApp:
             ),
         )
     
+    @staticmethod
+    def _logo(size: int) -> ft.Image:
+        return ft.Image(
+            src="lottomat.png", width=size, height=size, fit=ft.BoxFit.CONTAIN,
+            exclude_from_semantics=True,
+        )
+
+    @staticmethod
+    def _wordmark(size: int, color: str | None = None) -> ft.Text:
+        return ft.Text(
+            "Lottomat", size=size, color=color, weight=ft.FontWeight.W_800,
+            style=ft.TextStyle(letter_spacing=-size * 0.012, height=1.1),
+        )
+
     def create_generator_tab(self) -> ft.Container:
         """Tworzenie zakładki generatora"""
         return ft.Container(
             content=ft.Column(
                 [
-                    # Tytuł
                     ft.Container(
-                        content=ft.Column(
-                            [
-                                ft.Text(
-                                    "🎰 Lottomat 🎰",
-                                    size=32,
-                                    weight=ft.FontWeight.BOLD,
-                                    text_align=ft.TextAlign.CENTER,
-                                ),
-                                ft.Text(
-                                    "Generator szczęśliwych liczb",
-                                    size=15,
-                                    text_align=ft.TextAlign.CENTER,
-                                ),
-                            ],
-                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                            spacing=5,
-                        ),
+                        content=ft.Row([
+                            self._logo(64),
+                            ft.Column([
+                                self._wordmark(32),
+                                ft.Text("Generator szczęśliwych liczb", size=15),
+                            ], spacing=3, tight=True),
+                        ], spacing=12, tight=True),
                         padding=ft.Padding.only(top=20, bottom=14),
                         alignment=ft.alignment.Alignment.CENTER,
                     ),
@@ -788,9 +777,12 @@ class LottomatApp:
             self.page.bgcolor = "#ffffff"
             e.control.icon = ft.Icons.LIGHT_MODE
             e.control.tooltip = "Przełącz na tryb ciemny"
-        # Odśwież archiwum, aby zaktualizować kolory tła rekordów
+        self._refresh_pending(self.lotto_ticket)
+        self._refresh_pending(self.euro_ticket)
         self.archive_view.refresh_archive()
-        self.page.update()  # type: ignore
+
+    def show_help(self, event: ft.Event[ft.IconButton]) -> None:
+        self.page.show_dialog(HelpDialog(self.page).build())
 
     def show_about(self, e: Any) -> None:  # type: ignore
         """Dialog O programie"""
@@ -800,7 +792,10 @@ class LottomatApp:
 
         dialog = ft.AlertDialog(
             modal=True,
-            title=ft.Text(f"Lottomat v{VERSION}", size=18, weight=ft.FontWeight.BOLD),
+            title=ft.Row([
+                self._logo(36),
+                ft.Text(f"Lottomat v{VERSION}", size=18, weight=ft.FontWeight.BOLD),
+            ], tight=True),
             content=ft.Column(
                 [
                     ft.Text("Generator liczb losowych dla gier liczbowych", size=13, color="#6b7280"),
@@ -836,7 +831,8 @@ class LottomatApp:
         
         # Przyciski nawigacji
         self.generator_btn = ft.Button(
-            content="🎰 Generator",
+            content="Generator",
+            icon=ft.Icons.SHUFFLE_ROUNDED,
             data="generator",
             on_click=self.switch_tab,
             style=ft.ButtonStyle(bgcolor="#6366f1", color="white"),
@@ -853,14 +849,21 @@ class LottomatApp:
         
         theme_btn = ft.IconButton(
             icon=ft.Icons.LIGHT_MODE,
-            icon_color="#6366f1",
+            icon_color=self.NAV_ICON_COLOR,
             tooltip="Przełącz na tryb ciemny",
             on_click=self.toggle_theme,
         )
 
+        help_btn = ft.IconButton(
+            icon=ft.Icons.HELP_OUTLINE,
+            icon_color=self.NAV_ICON_COLOR,
+            tooltip="Pomoc",
+            on_click=self.show_help,
+        )
+
         about_btn = ft.IconButton(
             icon=ft.Icons.INFO_OUTLINE,
-            icon_color="#6366f1",
+            icon_color=self.NAV_ICON_COLOR,
             tooltip="O programie",
             on_click=self.show_about,
         )
@@ -872,7 +875,7 @@ class LottomatApp:
                     [self.generator_btn, self.archive_btn],
                     spacing=10,
                 ),
-                ft.Row([about_btn, theme_btn], spacing=4),
+                ft.Row([help_btn, about_btn, theme_btn], spacing=4),
             ],
             spacing=20,
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -893,105 +896,58 @@ class LottomatApp:
             spacing=0,
         )
         
-        self.page.add(content)
-        self.page.run_task(self._show_splash)  # type: ignore
-
-    async def _show_splash(self) -> None:
-        """Splash screen przy starcie aplikacji"""
-
-        def tech_chip(label: str, color: str) -> ft.Container:
-            return ft.Container(
-                content=ft.Text(label, size=11, color="white", weight=ft.FontWeight.W_500),
-                bgcolor=color,
-                border_radius=20,
-                padding=ft.Padding.symmetric(horizontal=12, vertical=5),
-            )
-
         progress = ft.ProgressBar(
-            value=0,
-            bgcolor="#ffffff25",
-            color="#a5b4fc",
-            width=280,
-            height=4,
-            border_radius=2,
+            value=0, width=208, bar_height=4, border_radius=2,
+            color=self.SPLASH_MINT, bgcolor=self.SPLASH_TRACK,
+            semantics_label="Uruchamianie Lottomatu",
+        )
+        splash = self._build_splash(progress)
+        self.page.overlay.append(splash)
+        self.page.add(content)
+        self.page.run_task(self._show_splash, splash, progress)
+
+    def _build_splash(self, progress: ft.ProgressBar) -> ft.Container:
+        """Ekran startowy z lokalną grafiką i skalowalnym tekstem."""
+        return ft.Container(
+            left=0, right=0, top=0, bottom=0,
+            bgcolor=self.SPLASH_BACKGROUND,
+            image=ft.DecorationImage(src="splash.png", fit=ft.BoxFit.COVER),
+            animate_opacity=ft.Animation(200, ft.AnimationCurve.EASE_OUT),
+            content=ft.Column([
+                ft.Container(expand=True),
+                self._logo(152),
+                ft.Container(height=14),
+                self._wordmark(60, "white"),
+                ft.Container(height=8),
+                ft.Text(
+                    "Generator liczb i archiwum kuponów", size=17,
+                    color=self.SPLASH_TEXT, text_align=ft.TextAlign.CENTER,
+                ),
+                ft.Container(height=34),
+                progress,
+                ft.Container(expand=True),
+                ft.Text(
+                    f"Marcin Żurawicz   ·   v{VERSION}", size=13,
+                    color=self.SPLASH_FOOTER, text_align=ft.TextAlign.CENTER,
+                ),
+                ft.Container(height=26),
+            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=0),
         )
 
-        splash = ft.Container(
-            content=ft.Column(
-                [
-                    ft.Container(expand=True),
-                    ft.Text("🎰", size=72, text_align=ft.TextAlign.CENTER),
-                    ft.Container(height=10),
-                    ft.Text(
-                        "Lottomat",
-                        size=54,
-                        weight=ft.FontWeight.BOLD,
-                        color="white",
-                        text_align=ft.TextAlign.CENTER,
-                    ),
-                    ft.Container(height=8),
-                    ft.Container(
-                        content=ft.Text(
-                            f"v{VERSION}",
-                            size=15,
-                            color="#1e1b4b",
-                            weight=ft.FontWeight.BOLD,
-                        ),
-                        bgcolor="#a5b4fc",
-                        border_radius=20,
-                        padding=ft.Padding.symmetric(horizontal=14, vertical=5),
-                    ),
-                    ft.Container(height=40),
-                    ft.Text(
-                        "Stack technologiczny",
-                        size=12,
-                        color="#818cf8",
-                        text_align=ft.TextAlign.CENTER,
-                        weight=ft.FontWeight.W_500,
-                    ),
-                    ft.Container(height=10),
-                    ft.Row(
-                        [
-                            tech_chip("Python 3.14", "#15803d"),
-                            tech_chip("Flet (Flutter)", "#1d4ed8"),
-                            tech_chip("SQLite3", "#b45309"),
-                        ],
-                        alignment=ft.MainAxisAlignment.CENTER,
-                        spacing=10,
-                    ),
-                    ft.Container(height=50),
-                    ft.Text(
-                        "autor: Marcin Żurawicz",
-                        size=13,
-                        color="#c7d2fe",
-                        text_align=ft.TextAlign.CENTER,
-                        weight=ft.FontWeight.W_500,
-                    ),
-                    ft.Container(expand=True),
-                    progress,
-                    ft.Container(height=44),
-                ],
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                expand=True,
-                spacing=0,
-            ),
-            bgcolor="#1e1b4b",
-            expand=True,
-            alignment=ft.alignment.Alignment.CENTER,
-        )
-
-        self.page.overlay.append(splash)  # type: ignore
-        self.page.update()  # type: ignore
-
+    async def _show_splash(self, splash: ft.Container, progress: ft.ProgressBar) -> None:
+        """Wypełnia pasek i łagodnie odsłania generator."""
         steps = 40
-        total_duration = 2.5
-        for i in range(steps + 1):
-            progress.value = i / steps
-            self.page.update()  # type: ignore
-            await asyncio.sleep(total_duration / steps)
-
-        self.page.overlay.remove(splash)  # type: ignore
-        self.page.update()  # type: ignore
+        try:
+            for step in range(1, steps + 1):
+                await asyncio.sleep(2.3 / steps)
+                progress.value = step / steps
+                progress.update()
+            splash.opacity = 0
+            splash.update()
+            await asyncio.sleep(0.2)
+        finally:
+            self.page.overlay.remove(splash)
+            self.page.update()
 
 
 def main(page: ft.Page):  # type: ignore

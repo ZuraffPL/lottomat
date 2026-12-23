@@ -7,7 +7,7 @@ from draw_results import DrawEntry
 
 type Record = tuple[int, str, str, str | None, str | None, str | None, str, float | None, str | None, float | None, str, str | None]
 
-# Pochodzenie kuponu w archiwum
+# Pochodzenie zakładu w archiwum
 SOURCE_GENERATOR = "generator"  # bazowy generator losowy
 SOURCE_CUSTOM = "custom"  # własne liczby wpisane ręcznie
 SOURCE_STATISTICAL = "statistical"  # generator oparty na statystykach z wyników losowań
@@ -127,11 +127,31 @@ class LottomatDatabase:
             i += 1
         return i
     
-    def add_lotto_record(self, sets: list[list[int]], ticket_price: float | None = None, source: str = SOURCE_GENERATOR) -> int:
+    @staticmethod
+    def _encode_sources(source: str | list[str], count: int) -> str:
+        """Tylko mieszane kupony wymagają listy źródeł w kolejności zestawów."""
+        sources = [source] * count if isinstance(source, str) else source
+        if not sources or len(sources) != count:
+            raise ValueError("Każdy zestaw musi mieć przypisane źródło.")
+        if any(s not in (SOURCE_GENERATOR, SOURCE_STATISTICAL, SOURCE_CUSTOM) for s in sources):
+            raise ValueError("Nieznane źródło zestawu.")
+        return sources[0] if len(set(sources)) == 1 else "|".join(sources)
+
+    @staticmethod
+    def get_set_sources(source: str, count: int) -> list[str]:
+        """Starsze i jednorodne kupony mają jedno wspólne źródło."""
+        if "|" not in source:
+            return [source] * count
+        return source.split("|")
+
+    def add_lotto_record(
+        self, sets: list[list[int]], ticket_price: float | None = None, source: str | list[str] = SOURCE_GENERATOR,
+    ) -> int:
         """Dodanie rekordu Lotto do archiwum. `sets` to lista zestawów 6 liczb (maks. 10).
         Format zapisu: zestawy oddzielone '|', liczby wewnątrz zestawu oddzielone ','.
-        `source` – pochodzenie kuponu (SOURCE_GENERATOR / SOURCE_CUSTOM / SOURCE_STATISTICAL).
+        `source` – wspólne źródło lub lista źródeł kolejnych zestawów.
         """
+        sources = self._encode_sources(source, len(sets))
         if ticket_price is None:
             ticket_price = self.get_lotto_price()
         with closing(sqlite3.connect(self.db_name)) as conn, conn:
@@ -141,7 +161,7 @@ class LottomatDatabase:
             cursor.execute("""
                 INSERT INTO archive (id, game_type, numbers, created_date, ticket_price, source)
                 VALUES (?, ?, ?, ?, ?, ?)
-            """, (record_id, "Lotto", numbers_str, datetime.now().isoformat(timespec='seconds'), ticket_price, source))
+            """, (record_id, "Lotto", numbers_str, datetime.now().isoformat(timespec='seconds'), ticket_price, sources))
             return record_id
 
     def add_eurojackpot_record(
@@ -149,13 +169,14 @@ class LottomatDatabase:
         main_sets: list[list[int]],
         star_sets: list[list[int]],
         ticket_price: float | None = None,
-        source: str = SOURCE_GENERATOR,
+        source: str | list[str] = SOURCE_GENERATOR,
     ) -> int:
         """Dodanie rekordu Eurojackpot do archiwum.
         `main_sets` – lista zestawów liczb głównych; `star_sets` – lista zestawów gwiazd.
         Zestawy main_sets[i] i star_sets[i] tworzą parę. Maks. 10 zestawów.
-        `source` – pochodzenie kuponu (SOURCE_GENERATOR / SOURCE_CUSTOM / SOURCE_STATISTICAL).
+        `source` – wspólne źródło lub lista źródeł kolejnych zestawów.
         """
+        sources = self._encode_sources(source, len(main_sets))
         if ticket_price is None:
             ticket_price = self.get_eurojackpot_price()
         with closing(sqlite3.connect(self.db_name)) as conn, conn:
@@ -166,7 +187,7 @@ class LottomatDatabase:
             cursor.execute("""
                 INSERT INTO archive (id, game_type, numbers, extra_numbers, created_date, ticket_price, source)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (record_id, "Eurojackpot", main_str, stars_str, datetime.now().isoformat(timespec='seconds'), ticket_price, source))
+            """, (record_id, "Eurojackpot", main_str, stars_str, datetime.now().isoformat(timespec='seconds'), ticket_price, sources))
             return record_id
 
     def get_all_records(self) -> list[Record]:
@@ -319,15 +340,18 @@ class LottomatDatabase:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM draw_results WHERE id = ?", (result_id,))
 
-    def update_ticket_numbers(self, record_id: int, numbers: str, extra_numbers: str | None = None) -> None:
-        """Aktualizacja wpisanych liczb kuponu (poprawka pomyłki przy wpisywaniu)"""
-        with sqlite3.connect(self.db_name) as conn:
+    def update_ticket_numbers(
+        self, record_id: int, numbers: str, extra_numbers: str | None = None, *, sources: list[str] | None = None,
+    ) -> None:
+        """Zapisuje poprawione liczby i odpowiadające im źródła w jednej operacji."""
+        source = self._encode_sources(sources, len(numbers.split("|"))) if sources is not None else None
+        with closing(sqlite3.connect(self.db_name)) as conn, conn:
             cursor = conn.cursor()
             cursor.execute("""
                 UPDATE archive
-                SET numbers = ?, extra_numbers = ?
+                SET numbers = ?, extra_numbers = ?, source = COALESCE(?, source)
                 WHERE id = ?
-            """, (numbers, extra_numbers, record_id))
+            """, (numbers, extra_numbers, source, record_id))
 
     def update_actual_result(
         self, record_id: int, actual_numbers: str, actual_extra_numbers: str | None = None,
